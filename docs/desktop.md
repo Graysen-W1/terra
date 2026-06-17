@@ -39,10 +39,13 @@ readable by someone who has never touched Tauri before.
 Three moving parts:
 
 1. **Rust shell** (`desktop/src-tauri/src/main.rs`) — intentionally tiny. It
-   boots the engine sidecar on a free loopback port, exposes that URL to the UI
-   via the `engine_url` Tauri command, streams engine logs into the app log,
-   and **kills the engine on quit** so nothing is left holding the SQLite lock
-   or git index.
+   boots the engine sidecar on a free loopback port **in the `desktop`
+   distribution** (embedded backends), generates a **random per-launch bearer
+   token**, exposes the URL + token to the UI via the `engine_url` /
+   `engine_token` Tauri commands, streams engine logs into the app log, and on
+   quit **shuts the engine down gracefully** (SIGTERM → wait → SIGKILL) so
+   SQLite can checkpoint its WAL and nothing is left holding the DB lock or git
+   index.
 2. **Engine sidecar** (`terra-engine`) — the Terra FastAPI core (WS6) packaged
    as a self-contained universal binary by PyInstaller, carrying the embedded
    stores (WS5) and the ONNX embedder (WS3). **No LLM is bundled** — Terra is
@@ -133,12 +136,13 @@ surfaces `message`). Status codes: `404 not_found`, `409 conflict`/`lock_lost`,
 >
 > **Auth (per-launch bearer token):** the engine accepts `--token <tok>` (or
 > `$TERRA_AUTH_TOKEN`); when set, every route **except** `/health` requires
-> `Authorization: Bearer <tok>`. The Tauri shell should generate a random token
-> per launch and pass it via `--token`, then expose it to the UI via an
-> `engine_token` command — `app.js` reads it (`resolveEngineToken`) and attaches
-> the header automatically. This prevents another local user on a multi-user
-> Mac from reaching `127.0.0.1:<port>`. With no token the loopback engine is
-> open — acceptable for single-user v0; the token is the hardening path.
+> `Authorization: Bearer <tok>`. The Tauri shell **generates a 256-bit random
+> token** per launch (from `/dev/urandom`), passes it via `--token`, and exposes
+> it to the UI via the `engine_token` command — `app.js` reads it
+> (`resolveEngineToken`) and attaches the header automatically. This prevents
+> another local user on a multi-user Mac from reaching `127.0.0.1:<port>`. If
+> token generation fails the shell logs a warning and runs the engine tokenless
+> (open on loopback) rather than refusing to start.
 
 ---
 

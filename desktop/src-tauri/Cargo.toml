@@ -25,6 +25,8 @@ tauri-plugin-log = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
+# Unix signals for graceful engine shutdown (SIGTERM-then-wait-then-SIGKILL).
+libc = "0.2"
 
 [features]
 # Used for production builds or when no dev server is specified. DO NOT REMOVE.
