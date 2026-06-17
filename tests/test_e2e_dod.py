@@ -141,8 +141,8 @@ def test_v0_definition_of_done(client: TestClient, tmp_path: Path) -> None:
     top = results[0]
     assert top["note_id"] == statement_id
 
-    # Provenance must trace the hit end-to-end. file path + note id + heading
-    # breadcrumb are populated; both retrieval legs contributed (dense + keyword).
+    # Provenance must trace the hit end-to-end: file path + note id + heading
+    # breadcrumb + git rev, with both retrieval legs contributing (dense + keyword).
     prov = top["provenance"]
     assert prov["note_id"] == statement_id
     assert prov["file_path"].endswith(f"{statement_id}.md")
@@ -150,12 +150,11 @@ def test_v0_definition_of_done(client: TestClient, tmp_path: Path) -> None:
     assert prov["heading_breadcrumb"] == ["# Email", "## Timing"]
     assert set(top["matched_channels"]) >= {"dense", "keyword"}
 
-    # git_rev is the audit pointer in the provenance contract. It is populated only
-    # when a git Committer is wired into the write path; the embedded engine built by
-    # build_service runs without one, so it is currently None here. (Reported to the
-    # Coordinator as a DoD gap in WS1/WS9-owned wiring — tighten to `is not None`
-    # once a Committer is injected.)
-    assert "git_rev" in prov
+    # git_rev is the audit pointer that makes retrieval traceable to an exact git
+    # revision — the auditability moat. build_service wires a GitCommitter, so every
+    # retrieval result carries the commit its markdown was last written in.
+    assert prov["git_rev"], "expected a git revision in provenance"
+    assert len(prov["git_rev"]) >= 7  # an abbreviated-or-full git sha
 
     # Fetching by id round-trips the full body from the markdown source of truth.
     fetched = client.get(f"/v1/notes/{statement_id}").json()
