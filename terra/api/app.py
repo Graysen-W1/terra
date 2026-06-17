@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import logging
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request, Response, status
@@ -127,12 +128,29 @@ def create_app(
         A configured :class:`fastapi.FastAPI` instance.
     """
 
+    @asynccontextmanager
+    async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # Open the engine's stores on the serving event loop (async-store
+        # connections are loop-bound, so this can't happen at construction time).
+        # The in-memory test fake has no initialize/aclose — guarded with getattr.
+        svc = app.state.service
+        initialize = getattr(svc, "initialize", None)
+        if initialize is not None:
+            await initialize()
+        try:
+            yield
+        finally:
+            aclose = getattr(svc, "aclose", None)
+            if aclose is not None:
+                await aclose()
+
     app = FastAPI(
         title=title,
         version=API_VERSION,
         summary="Local-first, git-auditable memory layer for AI agents.",
         docs_url="/docs" if enable_docs else None,
         redoc_url="/redoc" if enable_docs else None,
+        lifespan=_lifespan,
     )
     app.state.service = service
     app.state.auth_token = auth_token
@@ -255,7 +273,7 @@ def build_default_service(
     from terra.api.routes import ServiceUnavailableError
 
     try:
-        from terra.core import service as core_service  # type: ignore[attr-defined]
+        from terra.core import service as core_service
     except ImportError as exc:  # engine service not wired yet
         raise ServiceUnavailableError(
             "Terra engine service is not available yet (WS1 write path / "
@@ -263,9 +281,7 @@ def build_default_service(
             "or wait for the core build."
         ) from exc
 
-    return core_service.build_service(  # type: ignore[no-any-return]
-        data_dir=data_dir, distribution=distribution
-    )
+    return core_service.build_service(data_dir=data_dir, distribution=distribution)
 
 
 def get_asgi_app() -> FastAPI:
