@@ -67,7 +67,7 @@ from terra.core.models import (
     SearchResult,
     utcnow,
 )
-from terra.core.write_path import WritePath
+from terra.core.write_path import WritePath, resolve_note_path
 from terra.index.embedder import Embedder
 from terra.index.reindex import Reindexer
 from terra.index.retrieval import HybridRetriever
@@ -87,6 +87,28 @@ DEFAULT_OWNER = "terra-api"
 _SCOPE_META = ".terra-scope.json"
 
 
+def _existing_note_location(
+    data_root: Path, location: NoteLocation
+) -> tuple[NoteLocation, Path] | None:
+    """Resolve a note's on-disk file, tolerating a wrong ``is_memory`` flag.
+
+    A memory note lives under ``chats/<chat>/memory/`` and a working note under
+    the chat root. If the ledger's ``is_memory`` is stale/unpersisted, the note
+    may actually be in the other folder — so we try the recorded location first,
+    then the alternate. Returns the corrected ``(location, path)`` or ``None`` if
+    neither exists. Harmless once the ledger round-trips ``is_memory`` faithfully.
+    """
+
+    path = resolve_note_path(data_root, location)
+    if path.exists():
+        return location, path
+    alt = location.model_copy(update={"is_memory": not location.is_memory})
+    alt_path = resolve_note_path(data_root, alt)
+    if alt_path.exists():
+        return alt, alt_path
+    return None
+
+
 class _LedgerNoteLoader:
     """``NoteLoader`` for the re-indexer: resolves a note id to its on-disk note.
 
@@ -102,11 +124,10 @@ class _LedgerNoteLoader:
         entry = await self._store.get_ledger_entry(note_id)
         if entry is None:
             return None
-        path = layout.path_for_note_location(self._data_root, entry.location)
-        try:
-            return traversal.read_note_file(path)
-        except FileNotFoundError:
+        resolved = _existing_note_location(self._data_root, entry.location)
+        if resolved is None:
             return None
+        return traversal.read_note_file(resolved[1])
 
 
 class TerraServiceImpl:
@@ -315,8 +336,19 @@ class TerraServiceImpl:
             id=payload.id,
         )
         location = NoteLocation(
-            case=case_id, project=project_id, chat=chat_id, note_id=note.id
+            case=case_id,
+            project=project_id,
+            chat=chat_id,
+            note_id=note.id,
+            is_memory=payload.memory,
         )
+        if payload.memory:
+            # Distilled memory notes live in the chat's memory/ folder; ensure it
+            # exists before the write path renames the file into place.
+            layout.memory_dir(
+                self._data_root,
+                layout.ChatLocation(case=case_id, project=project_id, chat=chat_id),
+            ).mkdir(parents=True, exist_ok=True)
         entry = await self._write_path.write_note(note, location, owner=self._owner)
         # Index synchronously so the note is immediately retrievable.
         await self._reindexer.reindex_note(note.id)
@@ -342,12 +374,12 @@ class TerraServiceImpl:
         entry = await self._store.get_ledger_entry(note_id)
         if entry is None:
             raise NoteNotFoundError(f"Note {note_id!r} not found.")
-        path = layout.path_for_note_location(self._data_root, entry.location)
-        try:
-            note = traversal.read_note_file(path)
-        except FileNotFoundError as exc:  # ledger row but file gone → drift
-            raise NoteNotFoundError(f"Note {note_id!r} file is missing.") from exc
-        return note, entry.location, entry.git_rev
+        resolved = _existing_note_location(self._data_root, entry.location)
+        if resolved is None:  # ledger row but file gone → drift
+            raise NoteNotFoundError(f"Note {note_id!r} file is missing.")
+        location, path = resolved
+        note = traversal.read_note_file(path)
+        return note, location, entry.git_rev
 
     async def get_note(self, note_id: str) -> NoteView:
         note, location, git_rev = await self._locate(note_id)

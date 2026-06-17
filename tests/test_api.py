@@ -217,7 +217,11 @@ class InMemoryTerraService:
         if note.id in self.locked_notes:
             raise LockHeldError(f"Note {note.id!r} is locked by another writer.")
         location = NoteLocation(
-            case=case_id, project=project_id, chat=chat_id, note_id=note.id
+            case=case_id,
+            project=project_id,
+            chat=chat_id,
+            note_id=note.id,
+            is_memory=payload.memory,
         )
         self.notes[note.id] = (note, location)
         self.write_path_calls.append(note.id)  # records "write went through WS1"
@@ -700,6 +704,26 @@ def test_adapter_dispatch_routes_tool_calls(sdk: TerraClient) -> None:
     note_id = saved["data"]["note"]["id"]
     got = memory.dispatch("terra_get_note", {"note_id": note_id})
     assert "invoice 42" in got["content"]
+
+
+def test_memory_note_routes_to_memory_folder(client: TestClient) -> None:
+    scope = _chat_scope(client)
+    resp = client.post(_notes_url(scope), json={"body": "distilled fact", "memory": True})
+    assert resp.status_code == 201
+    view = resp.json()
+    assert view["location"]["is_memory"] is True
+    assert "/memory/" in view["provenance"]["file_path"]
+
+
+def test_adapter_remember_writes_memory_note(sdk: TerraClient) -> None:
+    case_id, project_id, chat_id = _make_chat(sdk)
+    memory = TerraMemoryAdapter(
+        sdk, case_id=case_id, project_id=project_id, chat_id=chat_id
+    )
+    view = memory.remember("a distilled memory")
+    # The adapter persists distilled memories into the chat's memory/ folder.
+    assert view.location.is_memory is True
+    assert "/memory/" in view.provenance.file_path
 
 
 def test_adapter_handoff_tags_note(sdk: TerraClient) -> None:

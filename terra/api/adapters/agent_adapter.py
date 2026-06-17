@@ -176,7 +176,12 @@ class TerraMemoryAdapter:
         links: list[str] | None = None,
         type: NoteType | str = NoteType.memory,
     ) -> NoteView:
-        """Persist a memory note into the bound scope (through the write path)."""
+        """Persist a distilled memory note into the bound scope's memory/ folder.
+
+        Writes go through the write path with ``memory=True`` so the note lands
+        in the chat's per-conversation ``memory/`` folder — the saved context
+        other agents traverse, distinct from the chat's working notes.
+        """
 
         return self._client.write_note(
             self.case_id,
@@ -187,6 +192,7 @@ class TerraMemoryAdapter:
             title=title,
             tags=tags,
             links=links,
+            memory=True,
         )
 
     def recall(

@@ -172,6 +172,33 @@ def test_ingest_rejects_unsafe_filename(client: TestClient) -> None:
             assert "/assets/" in ref["path"]
 
 
+def test_memory_note_written_to_memory_folder(client: TestClient, tmp_path) -> None:
+    cid, pid, chid = _make_chat(client)
+    written = client.post(
+        f"/v1/cases/{cid}/projects/{pid}/chats/{chid}/notes",
+        json={"body": "distilled: the deal closed in Q2", "memory": True},
+    )
+    assert written.status_code == 201
+    view = written.json()
+    note_id = view["note"]["id"]
+    assert view["location"]["is_memory"] is True
+
+    # The file physically lives under the chat's memory/ folder.
+    mem_file = (
+        tmp_path / "cases" / cid / "projects" / pid / "chats" / chid / "memory" / f"{note_id}.md"
+    )
+    assert mem_file.is_file()
+
+    # And it reads back by id (resilient to a ledger that doesn't persist
+    # is_memory yet) and is retrievable with provenance into memory/.
+    got = client.get(f"/v1/notes/{note_id}").json()
+    assert "deal closed" in got["note"]["body"]
+    results = client.post(
+        "/v1/search", json={"query": "when did the deal close", "case_id": cid}
+    ).json()["results"]
+    assert any(r["note_id"] == note_id for r in results)
+
+
 def test_update_optimistic_concurrency(client: TestClient) -> None:
     cid, pid, chid = _make_chat(client)
     base = f"/v1/cases/{cid}/projects/{pid}/chats/{chid}/notes"

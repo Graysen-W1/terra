@@ -264,6 +264,7 @@ class TerraClient:
         links: list[str] | None = None,
         source_refs: list[SourceRef] | None = None,
         note_id: str | None = None,
+        memory: bool = False,
     ) -> NoteView:
         payload = NoteCreate(
             id=note_id,
@@ -273,6 +274,7 @@ class TerraClient:
             tags=tags or [],
             links=links or [],
             source_refs=source_refs or [],
+            memory=memory,
         )
         resp = self._request(
             "POST",

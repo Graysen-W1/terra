@@ -196,6 +196,14 @@ class NoteCreate(BaseModel):
         description="Target note ids this note links to ([[note-id]]).",
     )
     source_refs: list[SourceRef] = Field(default_factory=list)
+    memory: bool = Field(
+        default=False,
+        description=(
+            "If true, write this as a distilled memory note under the chat's "
+            "memory/ folder (vs the chat root). Memory notes are the per-chat "
+            "saved context agents traverse for prior knowledge."
+        ),
+    )
 
 
 class NoteUpdate(BaseModel):
