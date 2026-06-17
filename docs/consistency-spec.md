@@ -40,7 +40,18 @@
 vector tier is behind the markdown truth and a re-index is owed.
 
 The model is `terra.core.models.LedgerEntry` / `IndexStatus`. (Enum member values are
-lower-case in code: `pending, indexing, indexed, stale, failed, tombstone`.)
+lower-case in code: `pending, indexing, indexed, stale, failed, tombstone` — store the
+**value**, not the upper-case spelling used in prose above.)
+
+**Backend mapping note (for WS5).** `LedgerEntry` nests a `NoteLocation`, but a relational
+table is flat. Map the nested object to columns directly: `location.case → case`,
+`location.project → project`, `location.chat → chat`, `location.filename → filename` (or
+recompute `rel_path` from the location). The `content_hash` canonicalization is centralized in
+`terra.core.models.compute_content_hash` (LF, single trailing newline) — backends must hash
+through it, never re-implement it, so the write-time and reconcile-time hashes always agree.
+The keyword/FTS index is a **derived** index like the vector index: a backend may maintain it
+by reading the body from `location` and refreshing whenever `content_hash` changes; the
+reconciler's re-stale and tombstone transitions are the signals that keep it from drifting.
 
 ## 2. Locking — behind `MetadataStore` so the protocol code is backend-identical
 

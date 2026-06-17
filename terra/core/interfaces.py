@@ -21,7 +21,7 @@ keyed by ``note_id``** wherever the consistency protocol replays an operation af
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 
@@ -277,13 +277,22 @@ class VectorIndex(ABC):
         self,
         query_vector: Sequence[float],
         *,
+        note_ids: Collection[str] | None = None,
         filters: RetrievalFilter | None = None,
         limit: int = 20,
     ) -> Sequence[ScoredChunk]:
-        """Dense top-``limit`` similarity search within the metadata pre-filter scope.
+        """Dense top-``limit`` similarity search, optionally restricted to an allowlist.
 
-        The pre-filter (case/project/chat/tags/type/date) is applied so the index only ranks
-        candidates the caller is allowed to see; results carry provenance for fusion.
+        **Scope filtering (Option A):** the vector index does NOT store or enforce
+        case/project/chat/tags/type/date scope — that would create a *second* source of scope
+        truth (drift, and a cross-tenant leakage risk). Instead the caller (WS3 retrieval)
+        resolves a :class:`~terra.core.models.RetrievalFilter` into the set of allowed note ids
+        via the :class:`MetadataStore`, then passes them as ``note_ids``; the index restricts
+        KNN to that allowlist. **The relational pre-filter is authoritative.**
+
+        ``filters`` is retained for forward-compatibility (e.g. an index that can cheaply
+        narrow by a denormalized field) but MUST NOT be relied on for tenancy/scope isolation;
+        when both are given, ``note_ids`` is the binding constraint. Results carry provenance.
         """
 
     # -- introspection ------------------------------------------------------

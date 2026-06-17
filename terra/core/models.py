@@ -61,15 +61,33 @@ def new_note_id() -> str:
     return str(uuid.UUID(int=value))
 
 
-def compute_content_hash(body: str) -> str:
-    """Return the canonical content hash of a note body (``sha256:<hex>``).
+def canonicalize_body(body: str) -> str:
+    """Return the canonical form of a note body: LF line endings, exactly one trailing newline.
 
-    The algorithm is prefixed so the ledger stays self-describing and a future hash
-    upgrade is unambiguous. Hashing is over the UTF-8 body only — never the frontmatter —
-    because frontmatter carries derived/operational fields (``updated``, ``content_hash``
-    itself) that would make the hash self-referential.
+    Canonicalization is what makes the content hash *stable across writers and round-trips*.
+    Without it, write-time hashing of a raw body and reconcile-time hashing of the on-disk
+    bytes (which the serializer terminates with a newline) would disagree, flagging every note
+    ``STALE`` on first reconcile — false drift that would break the bounded-drift guarantee.
+
+    Rules: normalize CRLF/CR to ``\\n``; strip trailing newlines; append exactly one ``\\n``
+    (an empty body stays empty).
     """
-    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    normalized = body.replace("\r\n", "\n").replace("\r", "\n")
+    stripped = normalized.rstrip("\n")
+    return f"{stripped}\n" if stripped else ""
+
+
+def compute_content_hash(body: str) -> str:
+    """Return the content hash of a note body (``sha256:<hex>`` of the **canonical** body).
+
+    The body is canonicalized (see :func:`canonicalize_body`) before hashing, so the same
+    logical content always yields the same hash regardless of line endings or trailing
+    whitespace. The algorithm is prefixed so the ledger stays self-describing and a future
+    hash upgrade is unambiguous. Hashing is over the body only — never the frontmatter —
+    because frontmatter carries derived fields (``updated``, ``content_hash`` itself) that
+    would make the hash self-referential.
+    """
+    digest = hashlib.sha256(canonicalize_body(body).encode("utf-8")).hexdigest()
     return f"{CONTENT_HASH_PREFIX}{digest}"
 
 
@@ -175,8 +193,14 @@ class Note(BaseModel):
         id: str | None = None,
         now: datetime | None = None,
     ) -> Note:
-        """Build a new note with a freshly computed ``content_hash`` and timestamps."""
+        """Build a new note with a canonical body, a matching ``content_hash``, and timestamps.
+
+        The body is canonicalized so that what is hashed, what is stored in memory, and what
+        the serializer writes to disk are byte-identical — the precondition for stable,
+        drift-free hashing.
+        """
         ts = now or utcnow()
+        canonical = canonicalize_body(body)
         return cls(
             id=id or new_note_id(),
             type=type,
@@ -185,20 +209,22 @@ class Note(BaseModel):
             tags=tags or [],
             links=links or [],
             source_refs=source_refs or [],
-            content_hash=compute_content_hash(body),
+            content_hash=compute_content_hash(canonical),
             title=title,
-            body=body,
+            body=canonical,
         )
 
     def with_body(self, body: str, *, now: datetime | None = None) -> Note:
         """Return a copy with a new body, recomputed ``content_hash``, and bumped ``updated``.
 
-        The write path uses this so the in-memory note and its hash never disagree.
+        The write path uses this so the in-memory note and its hash never disagree. The body
+        is canonicalized for the same byte-identity reason as :meth:`create`.
         """
+        canonical = canonicalize_body(body)
         return self.model_copy(
             update={
-                "body": body,
-                "content_hash": compute_content_hash(body),
+                "body": canonical,
+                "content_hash": compute_content_hash(canonical),
                 "updated": now or utcnow(),
             }
         )
@@ -462,6 +488,7 @@ __all__ = [
     "SearchResult",
     "SourceKind",
     "SourceRef",
+    "canonicalize_body",
     "compute_content_hash",
     "new_note_id",
     "utcnow",
