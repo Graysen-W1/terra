@@ -404,6 +404,52 @@ def test_memory_and_chat_notes_coexist_in_rebuild(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+# Git audit trail: Provenance.git_rev is populated by GitCommitter (DoD moat)
+# --------------------------------------------------------------------------- #
+
+
+def test_git_committer_records_git_rev(tmp_path):
+    """A write through a GitCommitter records a real commit SHA in the ledger and git history."""
+    import subprocess
+
+    from terra.core.git_committer import GitCommitter
+
+    async def scenario():
+        env = await Env(tmp_path).setup()
+        committer = GitCommitter(tmp_path)
+        writer = WritePath(env.store, env.vector, data_root=tmp_path, committer=committer)
+        note = _note("# Audited\n\nThis write is recorded in git.")
+        loc = _loc(note)
+        entry = await writer.write_note(note, loc, owner=OWNER)
+
+        assert entry.git_rev is not None
+        assert len(entry.git_rev) == 40 and all(c in "0123456789abcdef" for c in entry.git_rev)
+        # The markdown file is in git history under its provenance path.
+        log = subprocess.run(
+            ["git", "-C", str(tmp_path), "log", "--oneline", "--", loc.relpath],
+            capture_output=True,
+            text=True,
+        )
+        assert log.returncode == 0 and log.stdout.strip(), "note not found in git history"
+        await env.close()
+
+    anyio.run(scenario)
+
+
+def test_git_committer_degrades_gracefully_without_git(tmp_path):
+    """If git is unavailable the committer returns None and never raises (write stays durable)."""
+    from terra.core.git_committer import GitCommitter
+
+    async def scenario():
+        committer = GitCommitter(tmp_path)
+        committer._git_available = False  # simulate a box without the git binary
+        rev = await committer.commit("cases/c/projects/p/chats/ch/x.md", "msg")
+        assert rev is None
+
+    anyio.run(scenario)
+
+
+# --------------------------------------------------------------------------- #
 # The flagship: real multi-process SIGKILL crash proof (CI-sized)
 # --------------------------------------------------------------------------- #
 

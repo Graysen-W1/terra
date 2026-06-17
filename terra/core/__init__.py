@@ -12,5 +12,6 @@ backends) or from any server/desktop-specific module. Dependencies point inward.
 """
 
 from terra.core import interfaces, models
+from terra.core.git_committer import GitCommitter
 
-__all__ = ["interfaces", "models"]
+__all__ = ["GitCommitter", "interfaces", "models"]
