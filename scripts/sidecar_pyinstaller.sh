@@ -83,9 +83,9 @@ fi
 # Accept either model.onnx at root or under onnx/ (OnnxEmbedder.from_pretrained
 # handles both layouts).
 if [ -f "${EMBEDDER_SRC}/model.onnx" ]; then
-  :
+  MODEL_ONNX="${EMBEDDER_SRC}/model.onnx"
 elif [ -f "${EMBEDDER_SRC}/onnx/model.onnx" ]; then
-  :
+  MODEL_ONNX="${EMBEDDER_SRC}/onnx/model.onnx"
 else
   fail "No model.onnx under ${EMBEDDER_SRC} (looked at ./model.onnx and ./onnx/model.onnx).
        See provisioning instructions above / desktop/README.md."
@@ -93,6 +93,13 @@ fi
 [ -f "${EMBEDDER_SRC}/tokenizer.json" ] \
   || fail "No tokenizer.json under ${EMBEDDER_SRC} — required by OnnxEmbedder.from_pretrained."
 log "Embedder model OK: ${EMBEDDER_SRC} ($(du -sh "${EMBEDDER_SRC}" 2>/dev/null | cut -f1))"
+# Nudge toward an int8 model to keep the .dmg lean + speed onefile re-extract.
+# fp32 bge-small is ~130MB; int8 is ~33MB. fp32 is acceptable for v0 (we don't
+# overclaim perf) — this is a size hint, not a failure.
+MODEL_BYTES="$(stat -f%z "${MODEL_ONNX}" 2>/dev/null || echo 0)"
+if [ "${MODEL_BYTES}" -gt 83886080 ]; then  # > 80 MiB
+  log "HINT: model.onnx is $((MODEL_BYTES / 1048576))MB — an int8-quantized model.onnx (~33MB) keeps the .dmg lean and starts faster. See desktop/README.md."
+fi
 
 # Warn (do not fail) if the interpreter is not universal2 — single-arch builds
 # still work but cannot produce a universal app.

@@ -67,18 +67,36 @@ build** if the model is missing, so a degraded (hash-only) `.dmg` can never ship
 
 ### Provisioning the model (one-time, on the build machine)
 
-Place it at `models/bge-small-en-v1.5/` (or point `TERRA_EMBEDDER_SRC` at it):
+Place it at `models/bge-small-en-v1.5/` (or point `TERRA_EMBEDDER_SRC` at it).
+The dir just needs `model.onnx` (or `onnx/model.onnx`) + `tokenizer.json`.
+
+**Recommended: int8-quantized `model.onnx` (~33 MB)** — keeps the `.dmg` lean and
+speeds the onefile re-extract on launch, with minimal retrieval-quality loss:
 
 ```sh
-# Export to ONNX with optimum (torch is used only at build time — the SHIPPED
-# sidecar stays torch-free; assert_no_torch.sh enforces that):
 pip install "optimum[exporters]" onnx onnxruntime
-optimum-cli export onnx --model BAAI/bge-small-en-v1.5 models/bge-small-en-v1.5/
-# …or download a pre-exported ONNX build (must yield model.onnx + tokenizer.json).
+# 1) export fp32 ONNX (torch is used only at build time — the SHIPPED sidecar
+#    stays torch-free; assert_no_torch.sh enforces that in build_dmg.sh):
+optimum-cli export onnx --model BAAI/bge-small-en-v1.5 build/bge-fp32/
+# 2) dynamic int8 quantization -> models/bge-small-en-v1.5/model.onnx:
+mkdir -p models/bge-small-en-v1.5
+python - <<'PY'
+from onnxruntime.quantization import quantize_dynamic, QuantType
+quantize_dynamic("build/bge-fp32/model.onnx",
+                 "models/bge-small-en-v1.5/model.onnx",
+                 weight_type=QuantType.QInt8)
+PY
+cp build/bge-fp32/tokenizer.json models/bge-small-en-v1.5/
 ```
 
-> Tip: a quantized/int8 `model.onnx` keeps the `.dmg` lean (~tens of MB vs
-> ~130 MB fp32) with minimal quality loss.
+(Or download a pre-quantized ONNX, e.g. an `onnx/model_quantized.onnx`, and
+place it as `model.onnx` alongside `tokenizer.json`.)
+
+**fp32 is also fine for v0** — just run step 1 and copy `model.onnx` +
+`tokenizer.json` into `models/bge-small-en-v1.5/`. It's ~130 MB and re-extracts
+on each launch; the build prints a size hint nudging you toward int8. We don't
+overclaim performance, so fp32 is an acceptable, honest default if you prefer
+maximal quality.
 
 ## Build a release .dmg
 
