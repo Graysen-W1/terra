@@ -51,6 +51,7 @@ from terra.api.routes import (
 )
 from terra.core import layout, traversal
 from terra.core.assets import BinaryAssetWriter
+from terra.core.git_committer import GitCommitter
 from terra.core.interfaces import (
     ConcurrencyError,
     MetadataStore,
@@ -693,7 +694,13 @@ def build_service(
         store = SqliteStore(db_path, data_root=data_root)
         vector_index = SqliteVecIndex(db_path, embedding_dim=dim)
 
-    write_path = WritePath(store, vector_index, data_root=data_root)
+    # Git is the audit trail: the committer commits each markdown write and the
+    # returned SHA lands in the ledger -> Provenance.git_rev (the auditability
+    # moat). If git is missing/errors it logs and returns None — writes stay
+    # durable, git_rev is just null.
+    write_path = WritePath(
+        store, vector_index, data_root=data_root, committer=GitCommitter(data_root)
+    )
     retriever = HybridRetriever(vector_index, store, emb)
     reindexer = Reindexer(
         vector_index, store, emb, _LedgerNoteLoader(store, data_root)

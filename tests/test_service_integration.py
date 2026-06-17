@@ -103,6 +103,9 @@ def test_write_then_retrieve_with_provenance(client: TestClient, tmp_path) -> No
     assert top["note_id"] == note_id
     assert top["provenance"]["file_path"].endswith(f"{note_id}.md")
     assert top["matched_channels"]
+    # The git committer ran: provenance carries the commit SHA (auditability moat).
+    assert top["provenance"]["git_rev"]
+    assert view["provenance"]["git_rev"]
 
     # Fetch by id round-trips the body.
     got = client.get(f"/v1/notes/{note_id}").json()
