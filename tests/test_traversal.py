@@ -121,6 +121,16 @@ def test_path_for_note_location_interop():
     assert str(layout.path_for_note_location("/root", nl)).endswith(nl.relpath)
 
 
+def test_path_for_note_location_honours_is_memory():
+    # A memory NoteLocation resolves under the chat's memory/ subfolder, consistent with
+    # NoteLocation.relpath (otherwise WS5 reconcile would resolve the wrong path).
+    nl = NoteLocation(case="c1", project="p1", chat="ch1", note_id="m1", is_memory=True)
+    assert layout.path_for_note_location("/root", nl) == Path(
+        "/root/cases/c1/projects/p1/chats/ch1/memory/m1.md"
+    )
+    assert str(layout.path_for_note_location("/root", nl)).endswith(nl.relpath)
+
+
 def test_path_for_note_location_rejects_unsafe_filename():
     nl = NoteLocation(case="c1", project="p1", chat="ch1", note_id="n1", filename="../evil.md")
     with pytest.raises(InvalidSlugError):

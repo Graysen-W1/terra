@@ -205,7 +205,8 @@ layout.list_cases(root)                       # read-only directory listing
 ```
 
 For interop with `terra.core.models.NoteLocation`, `path_for_note_location()` returns the
-validated absolute path (the validated counterpart to `NoteLocation.relpath`). The
+validated absolute path (the validated counterpart to `NoteLocation.relpath`), honouring
+`NoteLocation.is_memory` (memory notes resolve under the chat's `memory/` subfolder). The
 `ChatLocationLike` / `NoteLocationLike` protocols keep `layout` decoupled from the model.
 
 ---

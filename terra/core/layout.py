@@ -259,6 +259,7 @@ class NoteLocationLike(ChatLocationLike, Protocol):
 
     note_id: str
     filename: str | None
+    is_memory: bool
 
 
 def chat_location_of(loc: ChatLocationLike) -> ChatLocation:
@@ -274,19 +275,22 @@ def chat_location_of(loc: ChatLocationLike) -> ChatLocation:
 def path_for_note_location(root: Path | str, loc: NoteLocationLike) -> Path:
     """Return the absolute, slug-validated path for a ``NoteLocation``.
 
+    A memory note (``loc.is_memory``) resolves under the chat's ``memory/`` subfolder;
+    an ordinary note sits directly in the chat directory — matching ``NoteLocation.relpath``.
     Honours an explicit ``filename`` if present (validating its stem), otherwise uses
     ``<note_id>.md``. This is the validated counterpart to ``NoteLocation.relpath`` and
     the bridge WS1/WS5 use to resolve a ledger location to a real file path.
     """
 
     chat = _chat_dir_from(root, chat_location_of(loc))
+    base = chat / MEMORY_DIR if getattr(loc, "is_memory", False) else chat
     filename = loc.filename
     if filename:
         if "/" in filename or "\\" in filename or not filename.endswith(NOTE_SUFFIX):
             raise InvalidSlugError(f"unsafe note filename: {filename!r}")
         validate_slug(filename[: -len(NOTE_SUFFIX)], kind="note id")
-        return chat / filename
-    return chat / f"{validate_slug(loc.note_id, kind='note id')}{NOTE_SUFFIX}"
+        return base / filename
+    return base / f"{validate_slug(loc.note_id, kind='note id')}{NOTE_SUFFIX}"
 
 
 def _list_subdirs(parent: Path) -> list[str]:
