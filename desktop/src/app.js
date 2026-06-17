@@ -39,6 +39,11 @@ const DEFAULT_ENGINE_URL = "http://127.0.0.1:8787";
 // ---------------------------------------------------------------------------
 const state = {
   engineUrl: DEFAULT_ENGINE_URL,
+  // Optional per-launch bearer token. WS6's engine accepts --token and then
+  // requires `Authorization: Bearer <token>` on every route except /health.
+  // The Tauri shell generates one and exposes it via the `engine_token`
+  // command; when absent (browser dev, or tokenless v0) we simply omit it.
+  engineToken: null,
   cases: [],
   projects: [],
   chats: [],
@@ -66,12 +71,32 @@ async function resolveEngineUrl() {
   return DEFAULT_ENGINE_URL;
 }
 
+/** Resolve the optional per-launch bearer token from the Rust shell. */
+async function resolveEngineToken() {
+  try {
+    const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
+    if (invoke) {
+      const token = await invoke("engine_token");
+      if (typeof token === "string" && token) return token;
+    }
+  } catch (err) {
+    // No `engine_token` command (older shell / browser dev) — run tokenless.
+    console.warn("engine_token invoke unavailable:", err);
+  }
+  return null;
+}
+
 /**
  * Thin fetch wrapper. Throws on non-2xx with the engine's error message so
  * callers can surface it — errors are never swallowed.
  */
 async function api(method, path, { json, form } = {}) {
   const opts = { method, headers: {} };
+  // Attach the bearer token when the shell provided one (/health is auth-exempt
+  // but sending the header there is harmless).
+  if (state.engineToken) {
+    opts.headers["Authorization"] = `Bearer ${state.engineToken}`;
+  }
   if (json !== undefined) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(json);
@@ -94,7 +119,14 @@ async function api(method, path, { json, form } = {}) {
     }
   }
   if (!resp.ok) {
-    const detail = data && data.detail ? data.detail : (typeof data === "string" ? data : resp.statusText);
+    // WS6 error envelope is {code, message, details}; tolerate FastAPI's
+    // default {detail} and bare strings too.
+    const detail = (data && (data.message || data.detail))
+      ? (data.message || data.detail)
+      : (typeof data === "string" && data ? data : resp.statusText);
+    if (resp.status === 401) {
+      throw new Error("Engine rejected the request (401): missing or invalid auth token.");
+    }
     throw new Error(`${method} ${path} failed (${resp.status}): ${detail}`);
   }
   return data;
@@ -608,6 +640,7 @@ async function main() {
   wireEvents();
   updateBreadcrumb();
   state.engineUrl = await resolveEngineUrl();
+  state.engineToken = await resolveEngineToken();
   const up = await waitForEngine();
   if (up) await loadCases();
   // Keep the status indicator honest.

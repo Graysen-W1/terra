@@ -72,11 +72,21 @@ health-poll splash logic.
 The Rust shell launches the sidecar as:
 
 ```
-terra-engine --host 127.0.0.1 --port <port> --data-dir <app-data-dir>
+terra-engine --host 127.0.0.1 --port <port> --data-dir <app-data-dir> \
+             --distribution desktop [--token <tok>]
 ```
 
-The UI (see `desktop/src/app.js`) consumes this REST surface. It is owned by
-**WS6 (API/SDK)**; this page documents only what the desktop UI depends on.
+`--distribution desktop` selects the embedded backends (SQLite + embedded
+vector index + ONNX embedder). `--token` is the optional per-launch bearer
+token (see auth note below). The engine entry is `terra.api` (`python -m
+terra.api`), frozen by `scripts/sidecar_pyinstaller.sh`.
+
+The UI (see `desktop/src/app.js`) consumes the **unprefixed** desktop REST
+surface. It is owned by **WS6 (API/SDK)** — the authoritative contract is
+`docs/api.md §6`; this page documents what the desktop UI depends on and is
+kept in sync with it. (The `/v1/*` surface in `docs/api.md` is for the
+SDK/server; the desktop UI uses the unprefixed routes below, backed by the same
+`TerraService` facade.)
 
 | Method & path | Purpose | Response |
 |---|---|---|
@@ -113,10 +123,22 @@ case/project/chat selection.
 markdown note capturing the extracted text + a link to the preserved binary,
 and indexes it.
 
-> **CORS:** the webview origin is `tauri://localhost` (macOS). The engine must
-> allow cross-origin requests from the app. Because the engine binds loopback
-> only and is single-user, allowing the Tauri origin (or `*` on `127.0.0.1`) is
-> acceptable. This is configured on the engine side (WS6).
+Errors use WS6's envelope `{ "code", "message", "details" }` (the UI's `api()`
+surfaces `message`). Status codes: `404 not_found`, `409 conflict`/`lock_lost`,
+`422 invalid_request`, `423 note_locked`, `503 service_unavailable`/`store_error`,
+`401 unauthorized` (bad/missing token).
+
+> **CORS:** the webview origin is `tauri://localhost` (macOS); the engine
+> enables CORS for it (+ loopback). The engine binds loopback only.
+>
+> **Auth (per-launch bearer token):** the engine accepts `--token <tok>` (or
+> `$TERRA_AUTH_TOKEN`); when set, every route **except** `/health` requires
+> `Authorization: Bearer <tok>`. The Tauri shell should generate a random token
+> per launch and pass it via `--token`, then expose it to the UI via an
+> `engine_token` command — `app.js` reads it (`resolveEngineToken`) and attaches
+> the header automatically. This prevents another local user on a multi-user
+> Mac from reaching `127.0.0.1:<port>`. With no token the loopback engine is
+> open — acceptable for single-user v0; the token is the hardening path.
 
 ---
 
