@@ -19,8 +19,9 @@ queryable hybrid-retrieval index, **always behind** the ``VectorIndex`` and
 
 The index tier never owns the source of truth and never writes markdown or the
 relational store directly — all store mutations go through WS1's write API.
+
+Import submodules directly (``from terra.index.embedder import Embedder``). This package
+``__init__`` deliberately stays **side-effect-free** — it does not eagerly import the
+submodules — so consumers that only need one piece (e.g. WS5 importing the ``Embedder``
+protocol) don't transitively pull in the retrieval/re-index modules and their dependencies.
 """
-
-from terra.index import chunking, embedder, reindex, retrieval
-
-__all__ = ["chunking", "embedder", "reindex", "retrieval"]
