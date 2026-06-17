@@ -25,6 +25,7 @@ dependencies = [
     "PyYAML>=6.0",
     "sqlite-utils>=3.36",        # ergonomic SQLite access for the embedded ops store
     "httpx>=0.27",               # runtime HTTP client for the public SDK (WS6)
+    "python-multipart>=0.0.9",   # FastAPI multipart parsing for POST /ingest (WS6)
     "anyio>=4.4",                # structured concurrency / async file IO
 ]
 
