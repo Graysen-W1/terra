@@ -335,9 +335,9 @@ class SqliteVecIndex(VectorIndex):
         self,
         query_vector: Sequence[float],
         *,
+        note_ids: Sequence[str] | None = None,
         filters: RetrievalFilter | None = None,
         limit: int = 20,
-        note_ids: Sequence[str] | None = None,
     ) -> Sequence[ScoredChunk]:
         """Dense KNN over the index.
 

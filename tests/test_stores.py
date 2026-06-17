@@ -413,3 +413,291 @@ def test_distance_to_score_monotonic() -> None:
 def test_bad_embedding_dim_rejected(tmp_path: Path) -> None:
     with pytest.raises(StoreError):
         SqliteVecIndex(tmp_path / "x.sqlite", embedding_dim=0)
+
+
+# ---------------------------------------------------------------------------
+# Embedded metadata store (SQLite via apsw).
+# ---------------------------------------------------------------------------
+
+from datetime import UTC, datetime, timedelta  # noqa: E402
+
+from terra.core.interfaces import (  # noqa: E402
+    ConcurrencyError,
+    LockHeldError,
+    LockLostError,
+)
+from terra.core.models import (  # noqa: E402
+    IndexStatus,
+    LedgerEntry,
+    Note,
+    NoteLocation,
+    NoteType,
+    RetrievalFilter,
+    compute_content_hash,
+)
+from terra.stores.sqlite_store import SqliteStore, _fts_query  # noqa: E402
+
+
+def _location(note_id: str, *, case: str = "c1", project: str = "p1",
+              chat: str = "ch1") -> NoteLocation:
+    return NoteLocation(case=case, project=project, chat=chat, note_id=note_id,
+                        filename=f"{note_id}.md")
+
+
+def _ledger(note_id: str, *, body: str = "hello world", version: int = 1,
+            status: IndexStatus = IndexStatus.pending, **loc: str) -> LedgerEntry:
+    return LedgerEntry(
+        note_id=note_id,
+        location=_location(note_id, **loc),
+        content_hash=compute_content_hash(body),
+        index_status=status,
+        version=version,
+    )
+
+
+@pytest.fixture
+async def store(tmp_path: Path) -> SqliteStore:
+    s = SqliteStore(tmp_path / "meta.sqlite", data_root=tmp_path / "data")
+    await s.initialize()
+    return s
+
+
+async def _write(store: SqliteStore, entry: LedgerEntry) -> None:
+    async with store.transaction() as tx:
+        await tx.upsert_ledger_entry(entry)
+        await tx.record_location(entry.location)
+        await tx.enqueue_reindex(entry.note_id, entry.content_hash)
+
+
+async def test_store_initialize_idempotent(tmp_path: Path) -> None:
+    s = SqliteStore(tmp_path / "m.sqlite")
+    await s.initialize()
+    await s.initialize()
+    assert await s.get_ledger_entry("missing") is None
+    await s.close()
+
+
+async def test_write_path_persists_ledger_and_queue(store: SqliteStore) -> None:
+    entry = _ledger("n1")
+    await _write(store, entry)
+    got = await store.get_ledger_entry("n1")
+    assert got is not None
+    assert got.content_hash == entry.content_hash
+    assert got.location.relpath == entry.location.relpath
+    assert got.index_status is IndexStatus.pending
+    jobs = await store.next_reindex_batch(limit=10)
+    assert [j.note_id for j in jobs] == ["n1"]
+
+
+async def test_write_path_rolls_back_on_error(store: SqliteStore) -> None:
+    with pytest.raises(RuntimeError):
+        async with store.transaction() as tx:
+            await tx.upsert_ledger_entry(_ledger("n1"))
+            raise RuntimeError("boom")
+    # Nothing should have been committed.
+    assert await store.get_ledger_entry("n1") is None
+
+
+async def test_optimistic_concurrency(store: SqliteStore) -> None:
+    await _write(store, _ledger("n1", version=1))
+    # A second writer that still thinks it is version 1 must be rejected.
+    with pytest.raises(ConcurrencyError):
+        async with store.transaction() as tx:
+            await tx.upsert_ledger_entry(_ledger("n1", body="changed", version=1))
+    # The correct successor version commits.
+    async with store.transaction() as tx:
+        await tx.upsert_ledger_entry(_ledger("n1", body="changed", version=2))
+    got = await store.get_ledger_entry("n1")
+    assert got is not None and got.version == 2
+
+
+async def test_lock_acquire_blocks_other_owner(store: SqliteStore) -> None:
+    await _write(store, _ledger("n1"))
+    lock = await store.acquire_lock("n1", "agent-A", ttl_seconds=60)
+    assert lock.owner == "agent-A"
+    with pytest.raises(LockHeldError):
+        await store.acquire_lock("n1", "agent-B", ttl_seconds=60)
+    # Same owner re-acquiring is fine (idempotent for the holder).
+    await store.acquire_lock("n1", "agent-A", ttl_seconds=60)
+
+
+async def test_lock_release_and_reacquire(store: SqliteStore) -> None:
+    await _write(store, _ledger("n1"))
+    lock = await store.acquire_lock("n1", "agent-A", ttl_seconds=60)
+    await store.release_lock(lock)
+    # After release, another owner can take it.
+    await store.acquire_lock("n1", "agent-B", ttl_seconds=60)
+    # Releasing with a stale token fails loudly.
+    with pytest.raises(LockLostError):
+        await store.release_lock(lock)
+
+
+async def test_lock_refresh_extends_and_detects_loss(store: SqliteStore) -> None:
+    await _write(store, _ledger("n1"))
+    lock = await store.acquire_lock("n1", "agent-A", ttl_seconds=60)
+    refreshed = await store.refresh_lock(lock, ttl_seconds=120)
+    assert refreshed.expires_at > lock.expires_at
+    await store.release_lock(refreshed)
+    with pytest.raises(LockLostError):
+        await store.refresh_lock(lock, ttl_seconds=60)
+
+
+async def test_reclaim_expired_locks(store: SqliteStore) -> None:
+    await _write(store, _ledger("n1"))
+    await store.acquire_lock("n1", "agent-A", ttl_seconds=60)
+    # Reclaim with a 'now' far in the future to force expiry.
+    future = datetime.now(UTC) + timedelta(hours=1)
+    reclaimed = await store.reclaim_expired_locks(now=future)
+    assert reclaimed == ["n1"]
+    # Lock is now free.
+    await store.acquire_lock("n1", "agent-B", ttl_seconds=60)
+
+
+async def test_list_ledger_entries_filters(store: SqliteStore) -> None:
+    await _write(store, _ledger("n1", case="alpha"))
+    await _write(store, _ledger("n2", case="beta"))
+    await store.set_index_status("n2", IndexStatus.indexed,
+                                 indexed_hash=compute_content_hash("hello world"))
+    by_scope = await store.list_ledger_entries(
+        scope=RetrievalFilter(case="alpha")
+    )
+    assert [e.note_id for e in by_scope] == ["n1"]
+    by_status = await store.list_ledger_entries(statuses=[IndexStatus.indexed])
+    assert [e.note_id for e in by_status] == ["n2"]
+
+
+async def test_set_index_status_transitions(store: SqliteStore) -> None:
+    await _write(store, _ledger("n1"))
+    h = compute_content_hash("hello world")
+    await store.set_index_status("n1", IndexStatus.indexed, indexed_hash=h,
+                                 embedder_model="bge-small", embedder_dim=384)
+    got = await store.get_ledger_entry("n1")
+    assert got is not None
+    assert got.index_status is IndexStatus.indexed
+    assert got.indexed_hash == h
+    assert got.embedder_model == "bge-small" and got.embedder_dim == 384
+    assert got.indexed_at is not None
+
+
+async def test_set_index_status_unknown_note_raises(store: SqliteStore) -> None:
+    with pytest.raises(StoreError):
+        await store.set_index_status("ghost", IndexStatus.indexed)
+
+
+async def test_reindex_queue_claim_and_complete(store: SqliteStore) -> None:
+    await _write(store, _ledger("n1"))
+    await _write(store, _ledger("n2"))
+    first = await store.next_reindex_batch(limit=10)
+    assert {j.note_id for j in first} == {"n1", "n2"}
+    # Claimed jobs are not handed out again.
+    assert await store.next_reindex_batch(limit=10) == []
+    assert first[0].attempts == 1
+    await store.complete_reindex("n1", first[0].content_hash)
+    # Completing removes only the matching (note, hash) job.
+    remaining = await store._db.execute("SELECT note_id FROM reindex_queue")
+    assert {r[0] for r in remaining} == {"n2"}
+
+
+async def test_tombstone_purges_derived_rows(store: SqliteStore, tmp_path: Path) -> None:
+    note = _make_note_on_disk(tmp_path / "data", "n1", "the quick brown fox")
+    await _write(store, _ledger("n1", body=note.body))
+    await store.refresh_fts()
+    await store.tombstone("n1")
+    got = await store.get_ledger_entry("n1")
+    assert got is not None and got.index_status is IndexStatus.tombstone
+    assert got.deleted_at is not None
+    # Tombstoned notes never appear in keyword results.
+    assert await store.keyword_search("quick") == []
+
+
+# -- keyword search / disk-fed FTS -----------------------------------------
+
+
+def _make_note_on_disk(data_root: Path, note_id: str, body: str, *,
+                       case: str = "c1", project: str = "p1", chat: str = "ch1",
+                       note_type: NoteType = NoteType.note,
+                       tags: list[str] | None = None) -> Note:
+    import frontmatter
+
+    note = Note.create(body=body, type=note_type, tags=tags or [], id=note_id)
+    loc = NoteLocation(case=case, project=project, chat=chat, note_id=note_id,
+                       filename=f"{note_id}.md")
+    path = data_root / loc.relpath
+    path.parent.mkdir(parents=True, exist_ok=True)
+    post = frontmatter.Post(note.body, **note.frontmatter())
+    path.write_text(frontmatter.dumps(post), encoding="utf-8")
+    return note
+
+
+async def test_keyword_search_reads_markdown(store: SqliteStore, tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    n1 = _make_note_on_disk(data, "n1", "the quick brown fox jumps")
+    n2 = _make_note_on_disk(data, "n2", "lazy dogs sleep all day")
+    await _write(store, _ledger("n1", body=n1.body))
+    await _write(store, _ledger("n2", body=n2.body))
+
+    hits = await store.keyword_search("quick fox")
+    assert [h.note_id for h in hits] == ["n1"]
+    assert hits[0].provenance.file_path.endswith("n1.md")
+    assert "matched_channels" and hits[0].matched_channels == [RetrievalChannel.keyword]
+    assert hits[0].snippet  # non-empty snippet
+
+
+async def test_keyword_search_scope_and_tag_filter(store: SqliteStore,
+                                                   tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    a = _make_note_on_disk(data, "n1", "shared keyword apple", case="alpha",
+                           tags=["fruit"])
+    b = _make_note_on_disk(data, "n2", "shared keyword apple", case="beta",
+                           tags=["veggie"])
+    await _write(store, _ledger("n1", body=a.body, case="alpha"))
+    await _write(store, _ledger("n2", body=b.body, case="beta"))
+
+    scoped = await store.keyword_search("apple", filters=RetrievalFilter(case="alpha"))
+    assert [h.note_id for h in scoped] == ["n1"]
+
+    tagged = await store.keyword_search("apple",
+                                        filters=RetrievalFilter(tags=["veggie"]))
+    assert [h.note_id for h in tagged] == ["n2"]
+
+
+async def test_keyword_search_refreshes_on_body_change(store: SqliteStore,
+                                                       tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    note = _make_note_on_disk(data, "n1", "original content here")
+    await _write(store, _ledger("n1", body=note.body))
+    assert [h.note_id for h in await store.keyword_search("original")] == ["n1"]
+
+    # Rewrite the note body + bump the ledger; FTS must follow the new content.
+    updated = note.with_body("rewritten elephant content")
+    import frontmatter
+    loc = _location("n1")
+    post = frontmatter.Post(updated.body, **updated.frontmatter())
+    (data / loc.relpath).write_text(frontmatter.dumps(post), encoding="utf-8")
+    async with store.transaction() as tx:
+        await tx.upsert_ledger_entry(
+            LedgerEntry(note_id="n1", location=loc,
+                        content_hash=updated.content_hash, version=2)
+        )
+    assert await store.keyword_search("original") == []
+    assert [h.note_id for h in await store.keyword_search("elephant")] == ["n1"]
+
+
+async def test_keyword_search_empty_query(store: SqliteStore) -> None:
+    assert await store.keyword_search("   ") == []
+
+
+def test_fts_query_escapes_operators() -> None:
+    # FTS5 operators in user input must be neutralized (quoted), not executed.
+    q = _fts_query('foo OR bar "baz" NEAR')
+    assert q.startswith('"foo"')
+    assert '""baz""' in q  # embedded quote doubled
+
+
+async def test_refresh_fts_without_data_root_is_noop(tmp_path: Path) -> None:
+    s = SqliteStore(tmp_path / "m.sqlite")  # no data_root
+    await s.initialize()
+    await _write(s, _ledger("n1"))
+    assert await s.refresh_fts() == 0
+    assert await s.keyword_search("hello") == []
+    await s.close()
