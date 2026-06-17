@@ -81,6 +81,17 @@ def test_unicode_roundtrip():
     assert parsed.tags == ["café"]
 
 
+def test_canonical_body_roundtrips_and_hash_is_line_ending_stable():
+    # Note.create canonicalizes the body (LF, single trailing newline); the same logical
+    # content must hash identically regardless of CRLF / extra trailing newlines, and the
+    # serialized canonical body must roundtrip byte-for-byte.
+    crlf = Note.create(body="line\r\ntwo\r\n\r\n")
+    lf = Note.create(body="line\ntwo")
+    assert crlf.body == "line\ntwo\n"
+    assert crlf.content_hash == lf.content_hash
+    assert parse_note(serialize_note(crlf)).body == crlf.body
+
+
 # ---------------------------------------------------------------------------
 # split_frontmatter error handling (no silent failures)
 # ---------------------------------------------------------------------------

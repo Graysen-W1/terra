@@ -67,9 +67,12 @@ misspelled key makes `parse_note()` fail loudly rather than silently dropping da
 
 ### Body conventions
 
-- **Line endings are LF.** `parse_note()` normalises CRLF/CR to `\n` on read.
-- The body is written **verbatim** after the closing `---`; serialize→parse roundtrips
-  the body byte-for-byte (after newline normalisation).
+- **Bodies are canonical.** `Note.create()` / `note.with_body()` store the body in
+  canonical form (`terra.core.models.canonicalize_body`): **LF line endings and exactly
+  one trailing newline** (an empty body stays empty). `parse_note()` also normalises
+  CRLF/CR to `\n` on read.
+- The body is written **verbatim** after the closing `---`; for a canonical body,
+  serialize→parse roundtrips it byte-for-byte.
 - ATX headings (`#`–`######`) are **load-bearing** (see §4): they double as WS3 chunk
   boundaries and as provenance breadcrumbs.
 
@@ -91,7 +94,10 @@ WS1/reconciliation can detect a body that no longer matches its hash via
 
 ## 2. Content hashing
 
-`content_hash = sha256(body)` in the canonical `sha256:<hex>` form. The single
+`content_hash = sha256(canonicalize_body(body))` in the canonical `sha256:<hex>` form.
+The body is canonicalized (LF, exactly one trailing newline) **before** hashing, so the
+same logical content yields the same hash across writers and round-trips — this is what
+prevents false-`STALE` drift when WS1 reconciles a freshly-written note. The single
 implementation lives in `terra.core.models.compute_content_hash` and is **re-exported**
 from `terra.core.notes` (DRY — there is exactly one definition of a note's content hash).
 
