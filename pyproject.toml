@@ -92,6 +92,29 @@ strict = true
 warn_unused_ignores = true
 plugins = ["pydantic.mypy"]
 
+# Optional-extra third-party packages without bundled type stubs. Without these overrides,
+# `mypy --strict` fails with "missing imports" in any environment that doesn't install every
+# extra (e.g. CI running core-only, or a desktop build lacking the server deps). The runtime
+# code already guards these behind lazy imports / interfaces.
+[[tool.mypy.overrides]]
+module = [
+    "onnxruntime.*",
+    "tokenizers.*",
+    "qdrant_client.*",
+    "asyncpg.*",
+    "psycopg.*",
+    "sqlite_vec.*",
+    "apsw.*",
+    "sqlite_utils.*",
+    "frontmatter.*",
+    "fitz.*",
+    "pymupdf.*",
+    "docx.*",
+    "pytesseract.*",
+    "langchain_text_splitters.*",
+]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
