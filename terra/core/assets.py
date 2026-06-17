@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import functools
 import os
+import tempfile
 from pathlib import Path
 
 import anyio.from_thread
@@ -94,12 +95,16 @@ class BinaryAssetWriter:
         data: bytes,
         content_type: str,
     ) -> BinaryRef:
-        """Persist ``data`` verbatim under the chat's ``assets/`` dir (never overwrite).
+        """Persist ``data`` verbatim under the chat's ``assets/`` dir, race-free.
 
-        Identical bytes already present are reused; a name collision with
-        *different* bytes is resolved by appending a short content-hash suffix, so
-        an upload can never clobber an existing original. The write is atomic
-        (temp file + ``os.replace``).
+        The stored name is **content-addressed** (``<stem>-<sha12><ext>``): bytes,
+        not just the filename, decide the path. This makes the write safe under
+        concurrent ingests (the server form) — two uploads with the same filename
+        but *different* bytes resolve to *different* files, so neither can clobber
+        the other and a note's ``source_ref`` sha always matches the bytes on
+        disk. Identical bytes resolve to the same file (idempotent dedup). The
+        write goes through a unique ``mkstemp`` temp file + atomic ``os.replace``
+        (no shared, guessable ``.tmp`` name and no exists()-check window).
         """
 
         safe = sanitize_asset_filename(filename)
@@ -111,15 +116,25 @@ class BinaryAssetWriter:
         assets_dir.mkdir(parents=True, exist_ok=True)
 
         sha = binary_content_hash(data)
-        target = assets_dir / safe
-        if target.exists() and binary_content_hash(target.read_bytes()) != sha:
-            stem, ext = os.path.splitext(safe)
-            target = assets_dir / f"{stem}-{sha.split(':', 1)[1][:8]}{ext}"
+        stem, ext = os.path.splitext(safe)
+        target = assets_dir / f"{stem}-{sha.split(':', 1)[1][:12]}{ext}"
 
-        if not target.exists():
-            tmp = target.with_name(target.name + ".tmp")
-            tmp.write_bytes(data)
-            os.replace(tmp, target)  # atomic publish
+        if not target.exists():  # fast path; the write below is still safe if raced
+            # mkstemp creates a unique file with O_EXCL semantics — no two writers
+            # ever share a temp path. os.replace is atomic; if two writers race to
+            # publish the same content-addressed target, the bytes are identical.
+            fd, tmp_name = tempfile.mkstemp(dir=assets_dir, prefix=f".{stem}-", suffix=ext)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+                os.replace(tmp_name, target)
+            except BaseException:
+                # Never leave a temp behind on failure.
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
 
         return BinaryRef(
             path=target.relative_to(self._data_root).as_posix(),

@@ -13,11 +13,16 @@ write + retrieve a note with provenance, and ingest a binary.
 
 from __future__ import annotations
 
+from typing import cast
+
 import pytest
 from fastapi.testclient import TestClient
 
 from terra.api.app import create_app
+from terra.core.assets import BinaryAssetWriter
 from terra.core.service import build_service
+from terra.core.write_path import WritePath
+from terra.index.embedder import HashingEmbedder
 
 
 @pytest.fixture
@@ -141,10 +146,12 @@ def test_ingest_preserves_binary_and_indexes_text(client: TestClient, tmp_path) 
     assert resp.status_code == 201
     note_id = resp.json()["note_id"]
 
-    # The original binary is preserved verbatim under assets/.
-    asset = tmp_path / "cases" / cid / "projects" / pid / "chats" / chid / "assets" / "memo.txt"
-    assert asset.is_file()
-    assert asset.read_bytes() == b"Quarterly revenue rose twelve percent."
+    # The original binary is preserved verbatim under assets/ (content-addressed
+    # name keeps the readable stem plus a hash for integrity/dedup).
+    assets = tmp_path / "cases" / cid / "projects" / pid / "chats" / chid / "assets"
+    stored = list(assets.glob("memo-*.txt"))
+    assert len(stored) == 1
+    assert stored[0].read_bytes() == b"Quarterly revenue rose twelve percent."
 
     # The extracted text is indexed and retrievable.
     results = client.post(
@@ -197,6 +204,52 @@ def test_memory_note_written_to_memory_folder(client: TestClient, tmp_path) -> N
         "/v1/search", json={"query": "when did the deal close", "case_id": cid}
     ).json()["results"]
     assert any(r["note_id"] == note_id for r in results)
+
+
+def test_store_binary_is_content_addressed_and_race_safe(tmp_path) -> None:
+    # store_binary is pure sync file IO (no write path needed for this path).
+    writer = BinaryAssetWriter(cast(WritePath, None), data_root=tmp_path, owner="t")
+
+    def store(data: bytes):
+        return writer.store_binary(
+            case="c",
+            project="p",
+            chat="ch",
+            filename="doc.pdf",
+            data=data,
+            content_type="application/pdf",
+        )
+
+    a = store(b"AAAA")
+    b = store(b"BBBB")
+
+    # Same filename, DIFFERENT bytes → DIFFERENT content-addressed files: neither
+    # clobbers the other, so each note's source_ref sha matches the bytes on disk.
+    assert a.path != b.path
+    assert a.sha256 != b.sha256
+    assert (tmp_path / a.path).read_bytes() == b"AAAA"
+    assert (tmp_path / b.path).read_bytes() == b"BBBB"
+
+    # Identical bytes → same file (idempotent dedup).
+    assert store(b"AAAA").path == a.path
+
+    # Exactly two stored files, and no leftover mkstemp temps (.-prefixed).
+    assets = tmp_path / "cases" / "c" / "projects" / "p" / "chats" / "ch" / "assets"
+    names = [p.name for p in assets.iterdir()]
+    assert len(names) == 2
+    assert not any(n.startswith(".") for n in names)
+
+
+def test_health_flags_degraded_embedder(tmp_path) -> None:
+    # No TERRA_EMBEDDER_DIR → hashing fallback → /health must not be silent.
+    service = build_service(
+        data_dir=str(tmp_path), distribution="desktop", embedder=HashingEmbedder()
+    )
+    with TestClient(create_app(service)) as client:
+        body = client.get("/health").json()
+        assert body["status"] == "ok"
+        assert body["degraded_embedder"] is True
+        assert body["embedder"] == "hashing-fallback-384d"
 
 
 def test_update_optimistic_concurrency(client: TestClient) -> None:

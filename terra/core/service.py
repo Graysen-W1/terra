@@ -160,6 +160,27 @@ class TerraServiceImpl:
         self._ingest = ingest_pipeline
         self._owner = owner
 
+    # -- introspection ------------------------------------------------------
+    @property
+    def embedder_model_id(self) -> str:
+        """Id of the active embedder (e.g. the ONNX model, or the hash fallback)."""
+
+        return self._embedder.model_id
+
+    @property
+    def has_semantic_embedder(self) -> bool:
+        """True unless the non-semantic hashing fallback is in use.
+
+        When ``TERRA_EMBEDDER_DIR`` is unset, :func:`build_service` falls back to
+        the deterministic :class:`~terra.index.embedder.HashingEmbedder`, whose
+        vectors are NOT semantic — search still runs but quality is degraded. The
+        API surfaces this on ``/health`` so it is never silent.
+        """
+
+        from terra.index.embedder import HashingEmbedder
+
+        return not isinstance(self._embedder, HashingEmbedder)
+
     # -- lifecycle ----------------------------------------------------------
     async def initialize(self) -> None:
         """Open/migrate the stores. Idempotent; run on the serving loop."""

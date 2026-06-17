@@ -230,9 +230,17 @@ def create_app(
         )
 
     # Desktop readiness endpoint (docs/desktop.md §2): {status, version}.
+    # Adds a `degraded_embedder` flag when the non-semantic hashing fallback is
+    # active (TERRA_EMBEDDER_DIR unset) so degraded search quality is never
+    # silent. The base shape stays {status, version} when the embedder is fine.
     @app.get("/health", tags=["meta"])
-    async def health() -> dict[str, str]:
-        return {"status": "ok", "version": API_VERSION}
+    async def health() -> dict[str, Any]:
+        body: dict[str, Any] = {"status": "ok", "version": API_VERSION}
+        svc = app.state.service
+        if svc is not None and getattr(svc, "has_semantic_embedder", True) is False:
+            body["degraded_embedder"] = True
+            body["embedder"] = getattr(svc, "embedder_model_id", "unknown")
+        return body
 
     @app.get("/v1/info", tags=["meta"])
     async def info() -> dict[str, Any]:
