@@ -75,14 +75,18 @@ health-poll splash logic.
 The Rust shell launches the sidecar as:
 
 ```
+TERRA_AUTH_TOKEN=<tok> \
 terra-engine --host 127.0.0.1 --port <port> --data-dir <app-data-dir> \
-             --distribution desktop [--token <tok>]
+             --distribution desktop
 ```
 
 `--distribution desktop` selects the embedded backends (SQLite + embedded
-vector index + ONNX embedder). `--token` is the optional per-launch bearer
-token (see auth note below). The engine entry is `terra.api` (`python -m
-terra.api`), frozen by `scripts/sidecar_pyinstaller.sh`.
+vector index + ONNX embedder). The per-launch bearer token is passed through
+the **`TERRA_AUTH_TOKEN` environment variable, never on the command line**
+(argv is readable via `ps`/`/proc` by other local users, which would leak the
+token). The engine accepts `--token` too for manual launches, but the shell
+uses the env form. The engine entry is `terra.api` (`python -m terra.api`),
+frozen by `scripts/sidecar_pyinstaller.sh`.
 
 The UI (see `desktop/src/app.js`) consumes the **unprefixed** desktop REST
 surface. It is owned by **WS6 (API/SDK)** — the authoritative contract is
@@ -134,11 +138,14 @@ surfaces `message`). Status codes: `404 not_found`, `409 conflict`/`lock_lost`,
 > **CORS:** the webview origin is `tauri://localhost` (macOS); the engine
 > enables CORS for it (+ loopback). The engine binds loopback only.
 >
-> **Auth (per-launch bearer token):** the engine accepts `--token <tok>` (or
-> `$TERRA_AUTH_TOKEN`); when set, every route **except** `/health` requires
+> **Auth (per-launch bearer token):** the engine accepts `$TERRA_AUTH_TOKEN`
+> (or `--token <tok>`); when set, every route **except** `/health` requires
 > `Authorization: Bearer <tok>`. The Tauri shell **generates a 256-bit random
-> token** per launch (from `/dev/urandom`), passes it via `--token`, and exposes
-> it to the UI via the `engine_token` command — `app.js` reads it
+> token** per launch (from `/dev/urandom`) and passes it to the sidecar via the
+> **`TERRA_AUTH_TOKEN` environment variable — never on the command line**, since
+> argv is world-readable via `ps`/`/proc` and would leak the token to other
+> local users (defeating the multi-user threat it guards against). It exposes
+> the token to the UI via the `engine_token` command — `app.js` reads it
 > (`resolveEngineToken`) and attaches the header automatically. This prevents
 > another local user on a multi-user Mac from reaching `127.0.0.1:<port>`. If
 > token generation fails the shell logs a warning and runs the engine tokenless

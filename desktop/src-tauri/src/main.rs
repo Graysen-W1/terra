@@ -148,10 +148,9 @@ fn main() {
             });
 
             // Spawn the engine sidecar (contract: WS6 `python -m terra.api`).
-            // Bind loopback-only, embedded backends, optional bearer token:
-            //   --host 127.0.0.1 --port <port> --data-dir <path>
-            //   --distribution desktop [--token <tok>]
-            let mut args: Vec<String> = vec![
+            // Bind loopback-only, embedded backends:
+            //   --host 127.0.0.1 --port <port> --data-dir <path> --distribution desktop
+            let args: Vec<String> = vec![
                 "--host".into(),
                 ENGINE_HOST.into(),
                 "--port".into(),
@@ -161,18 +160,23 @@ fn main() {
                 "--distribution".into(),
                 ENGINE_DISTRIBUTION.into(),
             ];
-            if !token.is_empty() {
-                args.push("--token".into());
-                args.push(token.clone());
-            }
 
-            let sidecar = app
+            let mut command = app
                 .shell()
                 .sidecar(SIDECAR_NAME)
                 .expect("locate bundled terra-engine sidecar")
                 .args(args);
 
-            let (mut rx, child) = sidecar.spawn().expect("spawn terra-engine sidecar");
+            // The bearer token is passed via the child ENVIRONMENT, never on the
+            // command line: argv is world-readable via `ps`/`/proc`, which would
+            // leak the token to any other local user — defeating the exact
+            // multi-user threat the token exists to prevent. The engine reads
+            // $TERRA_AUTH_TOKEN (terra/api/app.py).
+            if !token.is_empty() {
+                command = command.env("TERRA_AUTH_TOKEN", &token);
+            }
+
+            let (mut rx, child) = command.spawn().expect("spawn terra-engine sidecar");
 
             app.manage(EngineState {
                 base_url,
