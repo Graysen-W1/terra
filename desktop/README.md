@@ -47,13 +47,50 @@ python -m terra.api --host 127.0.0.1 --port 8787 --data-dir ~/TerraDevData
 cd desktop && cargo tauri dev          # launches the shell, which spawns it
 ```
 
+## The embedder model (required — bundled into the app)
+
+Terra's hybrid search is only **semantic** when the real ONNX embedder is
+present. The engine loads it from `TERRA_EMBEDDER_DIR`; if that is unset it
+silently falls back to a non-semantic `HashingEmbedder`. So the desktop build
+**bundles the model into the frozen sidecar** and the sidecar's PyInstaller
+runtime hook auto-sets `TERRA_EMBEDDER_DIR` to the bundled path at startup — no
+launcher configuration needed. `scripts/sidecar_pyinstaller.sh` **fails the
+build** if the model is missing, so a degraded (hash-only) `.dmg` can never ship.
+
+- **Model:** [`BAAI/bge-small-en-v1.5`](https://huggingface.co/BAAI/bge-small-en-v1.5)
+  — 384-dim sentence embedder, run via ONNX Runtime (**no torch**).
+- **License:** MIT (model weights). Redistributable in the `.dmg`; keep the
+  model's `LICENSE`/attribution alongside the weights.
+- **Layout expected** by `OnnxEmbedder.from_pretrained` (`terra/stores/onnx_embedder.py`):
+  a directory containing `model.onnx` (or `onnx/model.onnx`) **and**
+  `tokenizer.json`.
+
+### Provisioning the model (one-time, on the build machine)
+
+Place it at `models/bge-small-en-v1.5/` (or point `TERRA_EMBEDDER_SRC` at it):
+
+```sh
+# Export to ONNX with optimum (torch is used only at build time — the SHIPPED
+# sidecar stays torch-free; assert_no_torch.sh enforces that):
+pip install "optimum[exporters]" onnx onnxruntime
+optimum-cli export onnx --model BAAI/bge-small-en-v1.5 models/bge-small-en-v1.5/
+# …or download a pre-exported ONNX build (must yield model.onnx + tokenizer.json).
+```
+
+> Tip: a quantized/int8 `model.onnx` keeps the `.dmg` lean (~tens of MB vs
+> ~130 MB fp32) with minimal quality loss.
+
 ## Build a release .dmg
 
 ```sh
 export TERRA_SIGNING_IDENTITY="Developer ID Application: Acme Inc (TEAMID)"
 export TERRA_NOTARY_PROFILE=terra-notary   # from `xcrun notarytool store-credentials`
+export TERRA_EMBEDDER_SRC=models/bge-small-en-v1.5   # if not at the default path
 ./scripts/build_dmg.sh                      # → dist/Terra.dmg (signed + notarized)
 ```
 
-Without signing credentials the script still produces an unsigned dev build and
-says so loudly. See [`../docs/desktop.md`](../docs/desktop.md) §6 for details.
+`build_dmg.sh` builds + bundles the sidecar (with the model), then runs
+`scripts/assert_no_torch.sh` as a release gate (fails if torch leaked in or the
+ONNX runtime is missing), then signs/notarizes and packages the `.dmg`. Without
+signing credentials it still produces an unsigned dev build and says so loudly.
+See [`../docs/desktop.md`](../docs/desktop.md) §6 for details.

@@ -22,8 +22,10 @@
 #     TERRA_APPLE_ID + TERRA_TEAM_ID + TERRA_APPLE_PASSWORD   (app-specific password)
 #
 # Optional:
-#   TERRA_TARGET   cargo target triple. Default: universal-apple-darwin
-#   SKIP_SIDECAR=1 reuse already-staged sidecars (skip step 1)
+#   TERRA_TARGET        cargo target triple. Default: universal-apple-darwin
+#   TERRA_EMBEDDER_SRC  dir holding the bge-small ONNX model to bundle
+#                       (default models/bge-small-en-v1.5; see desktop/README.md)
+#   SKIP_SIDECAR=1      reuse already-staged sidecars (skip step 1)
 #
 set -euo pipefail
 
@@ -40,12 +42,22 @@ fail() { printf '\033[1;31m[dmg] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 [ "$(uname -s)" = "Darwin" ] || fail "macOS only."
 
 # --- 1. sidecar ------------------------------------------------------------
+# The sidecar build bundles the bge-small ONNX model (set TERRA_EMBEDDER_SRC if
+# the model is not at the default models/bge-small-en-v1.5) and fails loudly if
+# the model is missing — so the .dmg never ships with the silent HashingEmbedder
+# fallback. See scripts/sidecar_pyinstaller.sh + desktop/README.md.
 if [ "${SKIP_SIDECAR:-0}" = "1" ]; then
   log "SKIP_SIDECAR=1 — reusing staged sidecars."
 else
   log "Building engine sidecar…"
   "${SCRIPT_DIR}/sidecar_pyinstaller.sh"
 fi
+
+# --- 1b. dependency guard (release gate) -----------------------------------
+# Fail the build if torch leaked into the frozen sidecar (must be ONNX-only) and
+# confirm onnxruntime is present. Runs on the staged sidecar produced above.
+log "Asserting ONNX-only sidecar (no torch)…"
+"${SCRIPT_DIR}/assert_no_torch.sh" || fail "Sidecar dependency guard failed (see above)."
 
 # --- 2. tauri build --------------------------------------------------------
 command -v cargo >/dev/null 2>&1 || fail "cargo not found (install Rust toolchain)."
