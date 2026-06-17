@@ -84,6 +84,13 @@ class InvalidRequestError(TerraAPIError):
     code = "invalid_request"
 
 
+class PayloadTooLargeError(TerraAPIError):
+    """An upload exceeded the maximum allowed size (DoS guard for the server form)."""
+
+    status_code = status.HTTP_413_CONTENT_TOO_LARGE
+    code = "payload_too_large"
+
+
 class ServiceUnavailableError(TerraAPIError):
     """The engine is not wired yet (e.g. foundation/WS1 not installed)."""
 
@@ -230,6 +237,32 @@ class NoteView(BaseModel):
     note: Note
     location: NoteLocation
     provenance: Provenance
+
+
+# Max bytes accepted by POST /ingest. Bounds memory use so a huge upload cannot
+# exhaust the server form's RAM (Reviewer 2 / Coordinator DoS note). Generous for
+# the single-user desktop; the server form may tune this.
+MAX_INGEST_BYTES = 50 * 1024 * 1024  # 50 MiB
+
+
+async def _read_upload_bounded(file: UploadFile, *, limit: int) -> bytes:
+    """Read an upload into memory, rejecting anything over ``limit`` bytes.
+
+    Reads incrementally and aborts as soon as the cap is exceeded, so an
+    oversized upload cannot exhaust memory before a post-hoc length check.
+    """
+
+    chunks: list[bytes] = []
+    total = 0
+    while chunk := await file.read(1 << 20):  # 1 MiB at a time
+        total += len(chunk)
+        if total > limit:
+            raise PayloadTooLargeError(
+                f"Upload exceeds the maximum of {limit} bytes.",
+                details={"max_bytes": limit},
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 SearchMode = Literal["hybrid", "dense", "keyword"]
@@ -776,7 +809,7 @@ def build_desktop_router() -> APIRouter:
         project: Annotated[str, Form()],
         chat: Annotated[str, Form()],
     ) -> IngestResponse:
-        data = await file.read()
+        data = await _read_upload_bounded(file, limit=MAX_INGEST_BYTES)
         view = await service.ingest(
             case,
             project,

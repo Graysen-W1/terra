@@ -37,7 +37,12 @@ from terra.api.routes import (
     SearchResponse,
 )
 from terra.api.sdk import TerraClient, TerraClientError
-from terra.core.interfaces import ConcurrencyError, LockHeldError, NoteNotFoundError
+from terra.core.interfaces import (
+    ConcurrencyError,
+    LockHeldError,
+    NoteNotFoundError,
+    StoreError,
+)
 from terra.core.models import (
     Note,
     NoteLocation,
@@ -853,3 +858,41 @@ def test_bearer_token_enforced_when_configured(
 def test_no_token_means_open(client: TestClient) -> None:
     # Default (no token configured) leaves the loopback engine open (single-user v0).
     assert client.get("/cases").status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# 5xx hardening: never leak internal detail in the response body.
+# ---------------------------------------------------------------------------
+
+
+class _StoreErrorService(InMemoryTerraService):
+    async def get_case(self, case_id: str) -> Case:
+        raise StoreError("connection to postgres://app:s3cret@db.internal/terra failed")
+
+
+class _UnexpectedErrorService(InMemoryTerraService):
+    async def list_cases(self) -> list[Case]:
+        raise ValueError("bug touching /Users/secret/private/path")
+
+
+def test_store_error_returns_generic_503_without_leak() -> None:
+    client = TestClient(create_app(_StoreErrorService()), raise_server_exceptions=False)
+    resp = client.get("/v1/cases/x")
+    assert resp.status_code == 503
+    body = resp.json()
+    assert body["code"] == "store_error"
+    # The internal DSN / secret must not reach the client.
+    assert "s3cret" not in body["message"]
+    assert "postgres" not in body["message"]
+    assert body["message"] == "An internal engine error occurred; see server logs."
+
+
+def test_unexpected_exception_returns_generic_500_without_leak() -> None:
+    client = TestClient(
+        create_app(_UnexpectedErrorService()), raise_server_exceptions=False
+    )
+    resp = client.get("/v1/cases")
+    assert resp.status_code == 500
+    body = resp.json()
+    assert body["code"] == "internal_error"
+    assert "secret" not in body["message"]

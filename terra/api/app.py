@@ -16,6 +16,7 @@ module never requires the rest of the engine to be installed.)
 
 from __future__ import annotations
 
+import logging
 import secrets
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -45,7 +46,14 @@ from terra.core.interfaces import (
 
 __all__ = ["create_app", "build_default_service", "get_asgi_app", "main"]
 
+logger = logging.getLogger("terra.api")
+
 API_VERSION = "0.1.0"
+
+# Returned to clients for any 5xx. The real exception (which may carry DB DSNs,
+# file paths, or other internal detail) is written to the server log only —
+# never to the response body (Reviewer 2: str(exc) leaks internals).
+_GENERIC_5XX_MESSAGE = "An internal engine error occurred; see server logs."
 
 # The macOS Tauri webview origin (docs/desktop.md §2). The engine binds loopback
 # only, so allowing this cross-origin caller is safe for the single-user desktop.
@@ -78,10 +86,16 @@ def _envelope(status_code: int, code: str, message: str, details: dict[str, Any]
 def _map_core_error(exc: TerraError) -> JSONResponse:
     for err_type, http_status, code in _CORE_ERROR_MAP:
         if isinstance(exc, err_type):
+            if http_status >= 500:
+                # 5xx: log the real error, return a generic message (no leak).
+                logger.error("Terra engine error [%s]", code, exc_info=exc)
+                return _envelope(http_status, code, _GENERIC_5XX_MESSAGE, {})
+            # 4xx: the domain message (e.g. "Note 'x' not found") is safe to return.
             return _envelope(http_status, code, str(exc), {})
-    # Unknown engine error: do not leak internals, but stay honest about failure.
+    # Unknown engine error: treat as 500 — log internally, generic to the client.
+    logger.error("Unhandled Terra engine error", exc_info=exc)
     return _envelope(
-        status.HTTP_500_INTERNAL_SERVER_ERROR, "internal_error", str(exc), {}
+        status.HTTP_500_INTERNAL_SERVER_ERROR, "internal_error", _GENERIC_5XX_MESSAGE, {}
     )
 
 
@@ -172,6 +186,19 @@ def create_app(
             InvalidRequestError.code,
             "Request validation failed.",
             {"errors": exc.errors()},
+        )
+
+    @app.exception_handler(Exception)
+    async def _handle_unexpected(_: Request, exc: Exception) -> JSONResponse:
+        # Last-resort handler for non-Terra bugs: log the traceback server-side,
+        # return a generic 500 so no internal detail (stack, paths) reaches the
+        # client. Terra* handlers above are more specific and take precedence.
+        logger.error("Unhandled exception", exc_info=exc)
+        return _envelope(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "internal_error",
+            _GENERIC_5XX_MESSAGE,
+            {},
         )
 
     # -- health -------------------------------------------------------------
