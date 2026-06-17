@@ -101,6 +101,7 @@ CREATE TABLE IF NOT EXISTS note_meta (
     created   TIMESTAMPTZ,
     tags      JSONB NOT NULL DEFAULT '[]'::jsonb,
     fts_hash  TEXT,
+    body      TEXT NOT NULL DEFAULT '',
     body_tsv  TSVECTOR
 );
 CREATE INDEX IF NOT EXISTS note_meta_tsv_idx ON note_meta USING GIN(body_tsv);
@@ -393,24 +394,56 @@ class PostgresStore(MetadataStore):
         scope: RetrievalFilter | None = None,
         statuses: Sequence[IndexStatus] | None = None,
     ) -> Sequence[LedgerEntry]:
+        # Relevance dims (note_types/tags/created) live in disk-derived note_meta;
+        # refresh it first when scope uses them so this candidate set matches
+        # keyword_search's scope EXACTLY. refresh_fts() calls this with scope=None,
+        # so it never recurses.
+        relevance = scope is not None and (
+            bool(scope.note_types)
+            or bool(scope.tags)
+            or scope.created_after is not None
+            or scope.created_before is not None
+        )
+        if relevance:
+            await self.refresh_fts()
+
         clauses: list[str] = []
         params: list[Any] = []
         if scope is not None:
             for column, value in (
-                ("case_name", scope.case),
-                ("project", scope.project),
-                ("chat", scope.chat),
+                ("ledger.case_name", scope.case),
+                ("ledger.project", scope.project),
+                ("ledger.chat", scope.chat),
             ):
                 if value is not None:
                     params.append(value)
                     clauses.append(f"{column} = ${len(params)}")
         if statuses:
             params.append([s.value for s in statuses])
-            clauses.append(f"index_status = ANY(${len(params)})")
+            clauses.append(f"ledger.index_status = ANY(${len(params)})")
+
+        join = ""
+        if relevance and scope is not None:
+            join = " LEFT JOIN note_meta m ON m.note_id = ledger.note_id"
+            if scope.note_types:
+                params.append([t.value for t in scope.note_types])
+                clauses.append(f"m.note_type = ANY(${len(params)})")
+            if scope.created_after is not None:
+                params.append(scope.created_after)
+                clauses.append(f"m.created >= ${len(params)}")
+            if scope.created_before is not None:
+                params.append(scope.created_before)
+                clauses.append(f"m.created <= ${len(params)}")
+            if scope.tags:
+                params.append(json.dumps(scope.tags))
+                clauses.append(f"m.tags @> ${len(params)}::jsonb")
+
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        select_cols = ", ".join(f"ledger.{c}" for c in _LEDGER_COLUMNS)
         pool = self._require()
         rows = await pool.fetch(
-            f"{_LEDGER_SELECT}{where} ORDER BY note_id", *params
+            f"SELECT {select_cols} FROM ledger{join}{where} ORDER BY ledger.note_id",
+            *params,
         )
         return [_row_to_entry(r) for r in rows]
 
@@ -540,11 +573,12 @@ class PostgresStore(MetadataStore):
             created_dt = _parse_dt(created)
             await pool.execute(
                 "INSERT INTO note_meta(note_id, note_type, created, tags, fts_hash, "
-                "  body_tsv) VALUES ($1, $2, $3, $4::jsonb, $5, "
+                "  body, body_tsv) VALUES ($1, $2, $3, $4::jsonb, $5, $6, "
                 "  to_tsvector('english', $6)) "
                 "ON CONFLICT(note_id) DO UPDATE SET note_type = EXCLUDED.note_type, "
                 "  created = EXCLUDED.created, tags = EXCLUDED.tags, "
-                "  fts_hash = EXCLUDED.fts_hash, body_tsv = EXCLUDED.body_tsv",
+                "  fts_hash = EXCLUDED.fts_hash, body = EXCLUDED.body, "
+                "  body_tsv = EXCLUDED.body_tsv",
                 entry.note_id, note_type, created_dt, json.dumps(tags),
                 entry.content_hash, body,
             )
@@ -588,7 +622,8 @@ class PostgresStore(MetadataStore):
         rows = await pool.fetch(
             "SELECT l.note_id, "
             "  ts_rank_cd(m.body_tsv, plainto_tsquery('english', $1)) AS rank, "
-            "  ts_headline('english', '', plainto_tsquery('english', $1)) AS snip, "
+            "  ts_headline('english', m.body, plainto_tsquery('english', $1), "
+            "    'MaxFragments=1, MaxWords=18, MinWords=5') AS snip, "
             "  l.case_name, l.project, l.chat, l.filename, l.git_rev "
             "FROM note_meta m JOIN ledger l ON l.note_id = m.note_id "
             f"WHERE {' AND '.join(clauses)} "

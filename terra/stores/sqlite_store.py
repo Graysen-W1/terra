@@ -494,24 +494,61 @@ class SqliteStore(MetadataStore):
         scope: RetrievalFilter | None = None,
         statuses: Sequence[IndexStatus] | None = None,
     ) -> Sequence[LedgerEntry]:
+        # The relevance dimensions (note_types/tags/created) live in note_meta,
+        # which is disk-derived — so when scope uses them, refresh it first so the
+        # candidate set this resolves matches keyword_search's scope EXACTLY (the
+        # dense allowlist and keyword leg must agree). refresh_fts() itself calls
+        # this method with scope=None, so this never recurses.
+        relevance = scope is not None and (
+            bool(scope.note_types)
+            or bool(scope.tags)
+            or scope.created_after is not None
+            or scope.created_before is not None
+        )
+        if relevance:
+            await self.refresh_fts()
+
         clauses: list[str] = []
         params: list[Any] = []
         if scope is not None:
             for column, value in (
-                ("case_name", scope.case),
-                ("project", scope.project),
-                ("chat", scope.chat),
+                ("ledger.case_name", scope.case),
+                ("ledger.project", scope.project),
+                ("ledger.chat", scope.chat),
             ):
                 if value is not None:
                     clauses.append(f"{column} = ?")
                     params.append(value)
         if statuses:
             placeholders = ",".join("?" for _ in statuses)
-            clauses.append(f"index_status IN ({placeholders})")
+            clauses.append(f"ledger.index_status IN ({placeholders})")
             params.extend(s.value for s in statuses)
+
+        join = ""
+        if relevance and scope is not None:
+            join = " LEFT JOIN note_meta m ON m.note_id = ledger.note_id"
+            if scope.note_types:
+                placeholders = ",".join("?" for _ in scope.note_types)
+                clauses.append(f"m.note_type IN ({placeholders})")
+                params.extend(t.value for t in scope.note_types)
+            if scope.created_after is not None:
+                clauses.append("m.created >= ?")
+                params.append(_iso(scope.created_after))
+            if scope.created_before is not None:
+                clauses.append("m.created <= ?")
+                params.append(_iso(scope.created_before))
+            # AND-semantics on tags: every required tag must be present.
+            for tag in scope.tags:
+                clauses.append(
+                    "EXISTS (SELECT 1 FROM json_each(m.tags) je WHERE je.value = ?)"
+                )
+                params.append(tag)
+
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        select_cols = ", ".join(f"ledger.{c}" for c in _LEDGER_COLUMNS)
         rows = await self._db.execute(
-            f"{_LEDGER_SELECT}{where} ORDER BY note_id", params
+            f"SELECT {select_cols} FROM ledger{join}{where} ORDER BY ledger.note_id",
+            params,
         )
         return [_row_to_entry(r) for r in rows]
 

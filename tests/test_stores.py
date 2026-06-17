@@ -567,6 +567,45 @@ async def test_list_ledger_entries_filters(store: SqliteStore) -> None:
     assert [e.note_id for e in by_status] == ["n2"]
 
 
+async def test_list_ledger_entries_full_filter_matches_keyword_scope(
+    store: SqliteStore, tmp_path: Path
+) -> None:
+    # GATE: the dense allowlist (resolved via list_ledger_entries(scope=)) and the
+    # keyword leg (keyword_search(filters=)) must agree on the FULL RetrievalFilter
+    # — tags/type/date, not just tenancy — so the two legs can't disagree on scope.
+    data = tmp_path / "data"
+    fruit = _make_note_on_disk(data, "n1", "shared keyword apple", tags=["fruit"],
+                               note_type=NoteType.fact)
+    veg = _make_note_on_disk(data, "n2", "shared keyword apple", tags=["veggie"],
+                             note_type=NoteType.note)
+    await _write(store, _ledger("n1", body=fruit.body))
+    await _write(store, _ledger("n2", body=veg.body))
+
+    for filt in (
+        RetrievalFilter(tags=["fruit"]),
+        RetrievalFilter(note_types=[NoteType.fact]),
+        RetrievalFilter(case="c1", tags=["veggie"]),
+    ):
+        allowlist = {e.note_id for e in await store.list_ledger_entries(scope=filt)}
+        keyword = {h.note_id for h in await store.keyword_search("apple", filters=filt)}
+        assert allowlist == keyword, f"scope disagreement for {filt!r}"
+
+
+async def test_list_ledger_entries_date_filter(store: SqliteStore,
+                                               tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    note = _make_note_on_disk(data, "n1", "dated note body")
+    await _write(store, _ledger("n1", body=note.body))
+    # Created is "now"; a future lower-bound excludes it, a past one includes it.
+    future = datetime.now(UTC) + timedelta(days=1)
+    past = datetime.now(UTC) - timedelta(days=1)
+    assert await store.list_ledger_entries(
+        scope=RetrievalFilter(created_after=future)
+    ) == []
+    got = await store.list_ledger_entries(scope=RetrievalFilter(created_after=past))
+    assert [e.note_id for e in got] == ["n1"]
+
+
 async def test_set_index_status_transitions(store: SqliteStore) -> None:
     await _write(store, _ledger("n1"))
     h = compute_content_hash("hello world")

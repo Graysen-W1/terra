@@ -222,7 +222,20 @@ hash-mismatch or tombstone so the lexical index cannot drift; `keyword_search` a
 lazily before querying. User query text is wrapped as FTS5 string literals (Postgres uses
 `plainto_tsquery`), neutralizing query-operator injection. The metadata pre-filter
 (case/project/chat/type/date, and AND-tags) is applied **relationally** in the same query, and
-tombstoned notes are excluded.
+tombstoned notes are excluded. (Postgres builds the snippet with `ts_headline` over the stored
+body, so server-form hits carry a real highlighted fragment like the SQLite `snippet()` path.)
+
+### 4.6 Scope parity between the two legs
+
+The dense and lexical legs must agree on scope or fusion could surface a note one leg would have
+excluded. `keyword_search(filters=…)` applies the **full** `RetrievalFilter`
+(case/project/chat + note_types + tags + date range). So does **`list_ledger_entries(scope=…)`**,
+which is how the dense `note_ids` allowlist is resolved — it applies the *identical* predicates
+(tenancy on the ledger; note_types/tags/created on the disk-derived `note_meta`, refreshing it
+first when those dimensions are used). The result: the dense allowlist and the keyword leg
+resolve to the **same** candidate set, so they cannot disagree on scope. Tenancy
+(case/project/chat) alone already guarantees no cross-tenant leak; full parity also keeps the
+relevance refinement (tags/type/date) consistent across both legs.
 
 ---
 
