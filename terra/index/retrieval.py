@@ -36,6 +36,7 @@ from collections.abc import Sequence
 
 from terra.core.interfaces import MetadataStore, VectorIndex
 from terra.core.models import (
+    LedgerEntry,
     Provenance,
     RetrievalChannel,
     RetrievalFilter,
@@ -282,7 +283,7 @@ class HybridRetriever:
             query, filters=filters, limit=per_channel_limit
         )
 
-        return fuse_dense_and_keyword(
+        fused = fuse_dense_and_keyword(
             dense_hits,
             keyword_hits,
             k=self._rrf_k,
@@ -290,6 +291,40 @@ class HybridRetriever:
             dense_weight=self._dense_weight,
             keyword_weight=self._keyword_weight,
         )
+        return await self._enrich_provenance(fused)
+
+    async def _enrich_provenance(self, results: list[SearchResult]) -> list[SearchResult]:
+        """Fill ``file_path`` + ``git_rev`` on each result's provenance from the ledger.
+
+        The vector index cannot supply these — ``upsert_note_chunks`` only receives the
+        note id and chunks, and storing the file path/commit in the index would drift on
+        every git commit. The **consistency ledger is authoritative** for a note's location
+        and indexed git revision, so we look each up here. Results are already note-level
+        (one per note), so this is exactly **one ledger read per distinct note**, not per
+        chunk. Without it, ``Provenance.file_path`` would be a placeholder and the
+        Definition-of-Done requirement that every result carry file path + git rev breaks.
+
+        A note missing a ledger entry (should not happen for an indexed note) keeps its
+        existing provenance rather than failing the whole query.
+        """
+        cache: dict[str, LedgerEntry | None] = {}
+        enriched: list[SearchResult] = []
+        for result in results:
+            note_id = result.note_id
+            if note_id not in cache:
+                cache[note_id] = await self._store.get_ledger_entry(note_id)
+            entry = cache[note_id]
+            if entry is None:
+                enriched.append(result)
+                continue
+            provenance = result.provenance.model_copy(
+                update={
+                    "file_path": entry.location.relpath,
+                    "git_rev": entry.git_rev,
+                }
+            )
+            enriched.append(result.model_copy(update={"provenance": provenance}))
+        return enriched
 
     async def _resolve_scope(self, filters: RetrievalFilter | None) -> list[str] | None:
         """Resolve a metadata filter into the allowlist of note ids the dense leg may rank.

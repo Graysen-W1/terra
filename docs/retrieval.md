@@ -154,6 +154,14 @@ Fusion prefers the **dense chunk's** provenance (it carries the heading breadcru
 a note that matched only lexically uses the keyword leg's provenance. `matched_channels` records
 which legs contributed, so a user can see *why* a note surfaced.
 
+**Ledger enrichment of `file_path` + `git_rev`.** The vector index *cannot* supply these:
+`upsert_note_chunks` only receives the note id and chunks, and storing a note's path/commit in the
+index would drift on every git commit. So after fusion the retriever fills `file_path =
+ledger.location.relpath` and `git_rev = ledger.git_rev` from the **consistency ledger** (the
+authoritative source), via one `MetadataStore.get_ledger_entry` per *distinct* note (results are
+already note-level, so one read per result — never per chunk). A note with no ledger row keeps its
+existing provenance rather than failing the query.
+
 ---
 
 ## 5. The re-index pipeline

@@ -424,6 +424,7 @@ class _FakeMetadataStore(MetadataStore):
         self.ledger_entries: list[LedgerEntry] = []
         self.jobs: list[ReindexJob] = []
         self.last_keyword_filters: RetrievalFilter | None = None
+        self.ledger_lookups: list[str] = []
 
     async def initialize(self) -> None:  # pragma: no cover - trivial
         return None
@@ -447,6 +448,7 @@ class _FakeMetadataStore(MetadataStore):
         raise NotImplementedError
 
     async def get_ledger_entry(self, note_id):  # type: ignore[no-untyped-def]
+        self.ledger_lookups.append(note_id)
         return next((e for e in self.ledger_entries if e.note_id == note_id), None)
 
     async def list_ledger_entries(self, *, scope=None, statuses=None):  # type: ignore[no-untyped-def]
@@ -563,6 +565,52 @@ def test_hybrid_retriever_dim_mismatch_raises() -> None:
 def test_hybrid_retriever_rejects_bad_rrf_k() -> None:
     with pytest.raises(ValueError):
         HybridRetriever(_FakeVectorIndex(), _FakeMetadataStore(), HashingEmbedder(), rrf_k=0)
+
+
+def test_hybrid_retriever_enriches_provenance_from_ledger() -> None:
+    # The vector index cannot supply file_path/git_rev; the retriever fills them from the
+    # authoritative ledger so every result carries full provenance (DoD requirement).
+    index = _FakeVectorIndex()
+    index.search_results = [_dense("n1", "c1", 0.9)]
+    store = _FakeMetadataStore()
+    loc = NoteLocation(case="acme", project="p", chat="ch", note_id="n1")
+    store.ledger_entries = [
+        LedgerEntry(note_id="n1", location=loc, content_hash="sha256:x", git_rev="deadbeef"),
+    ]
+    retriever = HybridRetriever(index, store, HashingEmbedder())
+
+    results = asyncio.run(retriever.search("liability"))
+    prov = results[0].provenance
+    assert prov.file_path == loc.relpath  # cases/acme/projects/p/chats/ch/n1.md
+    assert prov.git_rev == "deadbeef"
+    # Heading breadcrumb + chunk id from the dense chunk are preserved.
+    assert prov.chunk_id == "c1"
+    assert prov.heading_breadcrumb == ["# Heading"]
+
+
+def test_provenance_enrichment_one_lookup_per_distinct_note() -> None:
+    # Two chunks of the same note must not cause two ledger lookups.
+    index = _FakeVectorIndex()
+    index.search_results = [_dense("n1", "c1", 0.9), _dense("n1", "c2", 0.8)]
+    store = _FakeMetadataStore()
+    loc = NoteLocation(case="c", project="p", chat="ch", note_id="n1")
+    store.ledger_entries = [LedgerEntry(note_id="n1", location=loc, content_hash="sha256:x")]
+    retriever = HybridRetriever(index, store, HashingEmbedder())
+
+    results = asyncio.run(retriever.search("q"))
+    assert [r.note_id for r in results] == ["n1"]
+    assert store.ledger_lookups == ["n1"]  # exactly one lookup for the single distinct note
+
+
+def test_provenance_enrichment_keeps_existing_when_no_ledger_entry() -> None:
+    # Defensive: a note with no ledger row keeps its provenance rather than crashing.
+    index = _FakeVectorIndex()
+    index.search_results = [_dense("n1", "c1", 0.9)]
+    store = _FakeMetadataStore()  # empty ledger
+    retriever = HybridRetriever(index, store, HashingEmbedder())
+
+    results = asyncio.run(retriever.search("q"))
+    assert results[0].provenance.file_path == "cases/c/projects/p/chats/ch/n1.md"
 
 
 # --------------------------------------------------------------------------------------
