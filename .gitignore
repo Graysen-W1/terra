@@ -1,0 +1,47 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.python-version
+
+# ---- Tooling caches ----
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+
+# ---- Terra runtime data ----
+# Embedded desktop stores and any local data root are derived/operational and
+# must never be committed. Markdown (the source of truth) lives in a user-chosen
+# data directory, also outside the repo.
+/data/
+*.sqlite
+*.sqlite3
+*.db
+.terra/
+terra-data/
+
+# Downloaded / bundled embedder model weights (ONNX). Large, rebuildable.
+models/*.onnx
+*.onnx
+
+# ---- Desktop (Tauri) ----
+/desktop/src-tauri/target/
+/desktop/node_modules/
+/desktop/dist/
+
+# ---- OS / editor ----
+.DS_Store
+.idea/
+.vscode/
+*.swp

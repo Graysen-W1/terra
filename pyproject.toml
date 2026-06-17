@@ -1,0 +1,91 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "terra"
+version = "0.0.1"
+description = "Terra — a local-first, model-agnostic memory + knowledge layer for AI agents. Markdown is the source of truth; a vector index and a relational store are derived/operational tiers beneath it."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Proprietary" }
+authors = [{ name = "Terra" }]
+keywords = ["agent-memory", "rag", "markdown", "local-first", "knowledge"]
+
+# Core runtime dependencies. The core engine is storage-agnostic: it talks to
+# storage ONLY through the MetadataStore / VectorIndex interfaces, so concrete
+# backends (Postgres/Qdrant for server, SQLite/embedded for desktop) live in
+# optional extras and never in the core import path.
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "python-frontmatter>=1.1",   # YAML frontmatter <-> markdown serialization
+    "PyYAML>=6.0",
+    "sqlite-utils>=3.36",        # ergonomic SQLite access for the embedded ops store
+    "anyio>=4.4",                # structured concurrency / async file IO
+]
+
+[project.optional-dependencies]
+# Index/retrieval tier (WS3): local ONNX embedder + structure-aware chunking + RRF.
+# Needed by BOTH distributions (indexing happens server- and desktop-side). No torch —
+# the embedder is ONNX-only to keep the .dmg lean.
+index = [
+    "onnxruntime>=1.18",
+    "tokenizers>=0.19",
+    "numpy>=1.26",
+    "langchain-text-splitters>=0.2",  # structure-aware (markdown-header) chunking
+]
+# Server distribution (WS5): Postgres (operational tier + FTS) + Qdrant (vector index).
+server = [
+    "terra[index]",
+    "psycopg[binary]>=3.1",
+    "qdrant-client>=1.10",
+]
+# Desktop distribution (WS5): embedded SQLite (ops + FTS5) + sqlite-vec (vector index).
+# A single co-located DB file — simplest sovereignty/backup story, shippable in the .dmg.
+desktop = [
+    "terra[index]",
+    "sqlite-vec>=0.1.1",
+]
+# Document/image ingestion (WS4): parse + OCR -> markdown note + preserved binary ref.
+ingest = [
+    "pymupdf>=1.24",
+    "python-docx>=1.1",
+    "pytesseract>=0.3.10",
+    "Pillow>=10.3",
+]
+dev = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "hypothesis>=6.100",   # property-based tests for the consistency protocol
+]
+
+[project.urls]
+Documentation = "https://github.com/terra/terra/tree/main/docs"
+
+[tool.hatch.build.targets.wheel]
+packages = ["terra"]
+
+# ---- Tooling -------------------------------------------------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, isort, bugbear, comprehensions, pyupgrade, naming.
+select = ["E", "F", "I", "B", "C4", "UP", "N"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_ignores = true
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

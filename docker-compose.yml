@@ -1,0 +1,61 @@
+# Terra Server (on-prem, multi-user) distribution.
+#
+# This runs the SAME storage-agnostic core as the desktop app, wired to the
+# server-form backends: Postgres (operational tier + consistency ledger + FTS)
+# and Qdrant (derived vector index). Markdown-on-disk is identical to desktop;
+# it is bind-mounted so it stays inspectable and git-versioned on the host.
+#
+# No cloud dependency: every service runs locally on the customer's network.
+
+services:
+  terra-api:
+    build:
+      context: .
+      dockerfile: terra/api/Dockerfile   # provided by WS6
+    image: terra/terra-api:0.0.1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+    environment:
+      TERRA_DISTRIBUTION: server
+      # Storage is selected purely by config — the core never hard-codes a backend.
+      TERRA_METADATA_STORE: postgres
+      TERRA_VECTOR_INDEX: qdrant
+      TERRA_DATABASE_URL: postgresql://terra:${TERRA_DB_PASSWORD:?set TERRA_DB_PASSWORD}@postgres:5432/terra
+      TERRA_QDRANT_URL: http://qdrant:6333
+      # Markdown source of truth lives on a host-mounted volume (see below).
+      TERRA_DATA_ROOT: /data/terra
+    ports:
+      - "8000:8000"
+    volumes:
+      # The markdown tree is the source of truth — keep it on the host so it is
+      # inspectable, diffable, and git-versioned outside the container.
+      - ./terra-data:/data/terra
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: terra
+      POSTGRES_USER: terra
+      POSTGRES_PASSWORD: ${TERRA_DB_PASSWORD:?set TERRA_DB_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U terra -d terra"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:v1.11.0
+    volumes:
+      - qdrant-data:/qdrant/storage
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  qdrant-data:
