@@ -35,7 +35,7 @@ DEFAULT_AUTHOR_EMAIL = "terra@localhost"
 class GitCommitter:
     """A :class:`~terra.core.write_path.Committer` backed by a real git repository at ``data_root``.
 
-    Satisfies the structural ``Committer`` protocol: ``async commit(rel_path, message) -> str | None``
+    Satisfies the ``Committer`` protocol (``async commit(rel_path, message) -> str | None``),
     returning the new commit SHA (or ``None`` if git is unavailable / the commit could not be made).
     """
 

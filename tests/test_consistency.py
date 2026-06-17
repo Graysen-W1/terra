@@ -57,7 +57,7 @@ class Env:
             embedder_dim=self.indexer.embedding_dim,
         )
 
-    async def setup(self) -> "Env":
+    async def setup(self) -> Env:
         await self.store.initialize()
         await self.vector.initialize()
         return self

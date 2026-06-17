@@ -171,7 +171,9 @@ class Reconciler:
         if stuck_indexing or embedder_changed or not ledger.is_index_current(entry):
             await self._restale(entry, entry.content_hash, report)
 
-    async def _restale(self, entry: LedgerEntry, content_hash: str, report: ReconcileReport) -> None:
+    async def _restale(
+        self, entry: LedgerEntry, content_hash: str, report: ReconcileReport
+    ) -> None:
         """Mark an entry ``STALE`` with ``content_hash`` and re-queue it for indexing."""
         new_entry = entry.model_copy(
             update={

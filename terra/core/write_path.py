@@ -84,7 +84,7 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
 
     Shared by the markdown write path and by binary/asset preservation (WS9 ``store_binary``):
     ingested originals are written with this same machinery so they are equally crash-safe,
-    while their *indexable* record is a ``document`` note written through :meth:`WritePath.write_note`.
+    while their *indexable* record is a ``document`` note written via :meth:`WritePath.write_note`.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + TMP_SUFFIX)

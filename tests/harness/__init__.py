@@ -310,9 +310,12 @@ class ReferenceSqliteStore(MetadataStore):
                 expires_at = datetime.fromisoformat(row["expires_at"])
                 if expires_at > now and held_owner != owner:
                     self._conn.execute("ROLLBACK")
-                    raise LockHeldError(f"note {note_id} locked by {held_owner} until {expires_at.isoformat()}")
+                    raise LockHeldError(
+                        f"note {note_id} locked by {held_owner} until {expires_at.isoformat()}"
+                    )
             self._conn.execute(
-                "INSERT INTO locks(note_id, owner, token, acquired_at, expires_at) VALUES(?,?,?,?,?) "
+                "INSERT INTO locks(note_id, owner, token, acquired_at, expires_at) "
+                "VALUES(?,?,?,?,?) "
                 "ON CONFLICT(note_id) DO UPDATE SET owner=excluded.owner, token=excluded.token, "
                 "acquired_at=excluded.acquired_at, expires_at=excluded.expires_at",
                 (note_id, owner, token, now.isoformat(), expires.isoformat()),
@@ -323,7 +326,9 @@ class ReferenceSqliteStore(MetadataStore):
         except BaseException:
             self._conn.execute("ROLLBACK")
             raise
-        return NoteLock(note_id=note_id, owner=owner, token=token, acquired_at=now, expires_at=expires)
+        return NoteLock(
+            note_id=note_id, owner=owner, token=token, acquired_at=now, expires_at=expires
+        )
 
     async def refresh_lock(self, lock: NoteLock, *, ttl_seconds: float) -> NoteLock:
         expires = utcnow() + timedelta(seconds=ttl_seconds)
@@ -366,7 +371,8 @@ class ReferenceSqliteStore(MetadataStore):
         clauses: list[str] = []
         params: list[object] = []
         if scope is not None:
-            for col, val in (("case_name", scope.case), ("project", scope.project), ("chat", scope.chat)):
+            scoped = (("case_name", scope.case), ("project", scope.project), ("chat", scope.chat))
+            for col, val in scoped:
                 if val is not None:
                     clauses.append(f"{col}=?")
                     params.append(val)
@@ -449,7 +455,7 @@ class ReferenceSqliteStore(MetadataStore):
 
 
 class _SqliteTransaction(MetadataTransaction):
-    """Operations within one ``BEGIN IMMEDIATE`` transaction (the write-path durability boundary)."""
+    """Operations within one ``BEGIN IMMEDIATE`` transaction (write-path durability boundary)."""
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
@@ -468,13 +474,15 @@ class _SqliteTransaction(MetadataTransaction):
         elif entry.version != 1:
             raise ConcurrencyError(f"first write of {entry.note_id} must be version 1")
         self._conn.execute(
-            "INSERT INTO ledger(note_id, case_name, project, chat, filename, is_memory, content_hash, "
+            "INSERT INTO ledger(note_id, case_name, project, chat, filename, is_memory, "
+            "content_hash, "
             "index_status, indexed_hash, version, embedder_model, embedder_dim, git_rev, "
             "created_at, updated_at, indexed_at, deleted_at, error) "
             "VALUES(:note_id,:case_name,:project,:chat,:filename,:is_memory,:content_hash,:index_status,"
             ":indexed_hash,:version,:embedder_model,:embedder_dim,:git_rev,:created_at,"
             ":updated_at,:indexed_at,:deleted_at,:error) "
-            "ON CONFLICT(note_id) DO UPDATE SET case_name=excluded.case_name, project=excluded.project, "
+            "ON CONFLICT(note_id) DO UPDATE SET case_name=excluded.case_name, "
+            "project=excluded.project, "
             "chat=excluded.chat, filename=excluded.filename, is_memory=excluded.is_memory, "
             "content_hash=excluded.content_hash, "
             "index_status=excluded.index_status, indexed_hash=excluded.indexed_hash, "

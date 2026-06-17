@@ -23,7 +23,7 @@ import os
 import time
 import uuid
 from datetime import UTC, datetime
-from enum import Enum
+from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -96,7 +96,7 @@ def compute_content_hash(body: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-class NoteType(str, Enum):
+class NoteType(StrEnum):
     """The kind of memory a note holds. Drives default rendering and retrieval weighting.
 
     Kept deliberately small and legible; extend via the spec, not ad hoc.
@@ -112,7 +112,7 @@ class NoteType(str, Enum):
     reference = "reference"  # pointer to an external resource
 
 
-class SourceKind(str, Enum):
+class SourceKind(StrEnum):
     """What a :class:`SourceRef` points at."""
 
     file = "file"  # a file on disk (often an ingested binary in ``assets/``)
@@ -299,7 +299,8 @@ class Chunk(BaseModel):
     ordinal: int = Field(description="0-based position of this chunk within the note.")
     text: str
     heading_breadcrumb: list[str] = Field(
-        default_factory=list, description="Header trail, outermost first, e.g. ['# Case', '## Hearing']."
+        default_factory=list,
+        description="Header trail, outermost first, e.g. ['# Case', '## Hearing'].",
     )
     char_start: int | None = None
     char_end: int | None = None
@@ -330,7 +331,7 @@ class Provenance(BaseModel):
     chunk_id: str | None = None
 
 
-class RetrievalChannel(str, Enum):
+class RetrievalChannel(StrEnum):
     """Which retrieval leg produced a hit — recorded for explainability."""
 
     dense = "dense"  # vector similarity (the index tier)
@@ -350,7 +351,9 @@ class RetrievalFilter(BaseModel):
     case: str | None = None
     project: str | None = None
     chat: str | None = None
-    tags: list[str] = Field(default_factory=list, description="All listed tags must be present (AND).")
+    tags: list[str] = Field(
+        default_factory=list, description="All listed tags must be present (AND)."
+    )
     note_types: list[NoteType] = Field(default_factory=list)
     created_after: datetime | None = None
     created_before: datetime | None = None
@@ -390,7 +393,7 @@ class SearchResult(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class IndexStatus(str, Enum):
+class IndexStatus(StrEnum):
     """Per-note state of the derived vector index relative to the markdown truth.
 
     Lifecycle: ``pending`` (md+ledger committed, not yet indexed) → ``indexing`` (re-index
@@ -428,9 +431,12 @@ class LedgerEntry(BaseModel):
     content_hash: str = Field(description="Hash of the body as last committed to markdown.")
     index_status: IndexStatus = IndexStatus.pending
     indexed_hash: str | None = Field(
-        default=None, description="content_hash the vector index was last built for; == content_hash iff current."
+        default=None,
+        description="Hash the index was last built for; == content_hash iff current.",
     )
-    version: int = Field(default=1, description="Monotonic optimistic-concurrency counter; bumped per write.")
+    version: int = Field(
+        default=1, description="Monotonic optimistic-concurrency counter; bumped per write."
+    )
     embedder_model: str | None = Field(
         default=None, description="Embedder id used to build the current index for this note."
     )
@@ -442,13 +448,18 @@ class LedgerEntry(BaseModel):
     lock_owner: str | None = None
     lock_acquired_at: datetime | None = None
     lock_expires_at: datetime | None = Field(
-        default=None, description="Lease TTL; an expired lease means a crashed writer and is reclaimable."
+        default=None,
+        description="Lease TTL; an expired lease means a crashed writer and is reclaimable.",
     )
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     indexed_at: datetime | None = None
-    deleted_at: datetime | None = Field(default=None, description="Set when tombstoned; null otherwise.")
-    error: str | None = Field(default=None, description="Last index error, if index_status == failed.")
+    deleted_at: datetime | None = Field(
+        default=None, description="Set when tombstoned; null otherwise."
+    )
+    error: str | None = Field(
+        default=None, description="Last index error, if index_status == failed."
+    )
 
 
 class NoteLock(BaseModel):
@@ -462,7 +473,9 @@ class NoteLock(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     note_id: str
-    owner: str = Field(description="Stable id of the writer holding the lock (e.g. agent/session id).")
+    owner: str = Field(
+        description="Stable id of the writer holding the lock (e.g. agent/session id)."
+    )
     token: str = Field(description="Opaque token required to release/refresh this lock.")
     acquired_at: datetime
     expires_at: datetime

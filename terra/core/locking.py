@@ -10,8 +10,8 @@ wrong.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from terra.core.interfaces import LockLostError, MetadataStore
 from terra.core.models import NoteLock

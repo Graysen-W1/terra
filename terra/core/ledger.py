@@ -24,7 +24,9 @@ def is_index_current(entry: LedgerEntry) -> bool:
     return entry.index_status is IndexStatus.indexed and entry.indexed_hash == entry.content_hash
 
 
-def needs_reindex(entry: LedgerEntry, *, embedder_model: str | None, embedder_dim: int | None) -> bool:
+def needs_reindex(
+    entry: LedgerEntry, *, embedder_model: str | None, embedder_dim: int | None
+) -> bool:
     """Return ``True`` if ``entry`` must be (re-)indexed.
 
     A note needs indexing when it is not current, or when the active embedder differs from the
@@ -74,7 +76,7 @@ def build_pending_entry(
 
 
 def next_version(previous: LedgerEntry | None) -> int:
-    """Return the version a new write should claim (``previous.version + 1``, or 1 for a new note)."""
+    """Return the version a new write should claim (previous.version + 1, or 1 for a new note)."""
     return (previous.version + 1) if previous else 1
 
 

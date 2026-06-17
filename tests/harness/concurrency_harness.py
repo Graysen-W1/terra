@@ -41,7 +41,13 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 from terra.core import ledger  # noqa: E402
 from terra.core.interfaces import ConcurrencyError, LockHeldError  # noqa: E402
 from terra.core.layout import path_for_note_location  # noqa: E402
-from terra.core.models import IndexStatus, Note, NoteLocation, NoteType, compute_content_hash  # noqa: E402
+from terra.core.models import (  # noqa: E402
+    IndexStatus,
+    Note,
+    NoteLocation,
+    NoteType,
+    compute_content_hash,
+)
 from terra.core.notes import parse_note  # noqa: E402
 from terra.core.reconcile import Reconciler  # noqa: E402
 from terra.core.write_path import ReindexWorker, WritePath  # noqa: E402
@@ -255,7 +261,11 @@ def main(argv: list[str] | None = None) -> int:
 
     import tempfile
 
-    workdir = pathlib.Path(args.workdir) if args.workdir else pathlib.Path(tempfile.mkdtemp(prefix="terra-proof-"))
+    workdir = (
+        pathlib.Path(args.workdir)
+        if args.workdir
+        else pathlib.Path(tempfile.mkdtemp(prefix="terra-proof-"))
+    )
     report = run_harness(
         workdir, workers=args.workers, seconds=args.seconds, note_pool=args.note_pool
     )
