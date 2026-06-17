@@ -27,7 +27,7 @@ from typing import Protocol
 
 from terra.core import ledger
 from terra.core.interfaces import MetadataStore, VectorIndex
-from terra.core.layout import memory_note_path, path_for_note_location
+from terra.core.layout import path_for_note_location
 from terra.core.locking import DEFAULT_LOCK_TTL_SECONDS, note_write_lock
 from terra.core.models import EmbeddedChunk, IndexStatus, LedgerEntry, Note, NoteLocation
 from terra.core.notes import parse_note, serialize_note
@@ -36,14 +36,13 @@ from terra.core.notes import parse_note, serialize_note
 def resolve_note_path(data_root: Path | str, location: NoteLocation) -> Path:
     """Resolve a :class:`NoteLocation` to its absolute, slug-validated markdown path.
 
-    Branches on ``is_memory`` so per-chat *distilled memory* notes land under the chat's
-    ``memory/`` subfolder (via WS2's ``memory_note_path``), while ordinary notes resolve via
-    ``path_for_note_location``. Both the write path and reconciliation route every path
-    lookup through here, so memory notes are first-class everywhere — writable through the
-    write path and restorable by a full rebuild from markdown.
+    Delegates to WS2's :func:`~terra.core.layout.path_for_note_location`, the single canonical
+    resolver, which honours both ``is_memory`` (memory notes land under the chat's ``memory/``
+    subfolder) and an explicit ``filename`` — matching :attr:`NoteLocation.relpath`. The write
+    path and reconciliation route every path lookup through here, so memory notes are
+    first-class everywhere: writable through the write path and restorable by a full rebuild
+    from markdown.
     """
-    if location.is_memory:
-        return memory_note_path(data_root, location, location.note_id)
     return path_for_note_location(data_root, location)
 
 # ---------------------------------------------------------------------------
