@@ -44,6 +44,7 @@ from .pipeline import (
     IngestWriter,
     NoteDraft,
     binary_content_hash,
+    safe_filename,
 )
 
 __all__ = [
@@ -72,4 +73,5 @@ __all__ = [
     "IngestWriter",
     "NoteDraft",
     "binary_content_hash",
+    "safe_filename",
 ]

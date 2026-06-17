@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import posixpath
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -52,6 +53,7 @@ __all__ = [
     "EmptyExtractionError",
     "IngestPipeline",
     "binary_content_hash",
+    "safe_filename",
 ]
 
 
@@ -74,6 +76,25 @@ class EmptyExtractionError(IngestError):
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
+def safe_filename(name: str) -> str:
+    """Reduce a caller-supplied name to a safe basename (defence-in-depth).
+
+    A hostile filename (``../../etc/passwd``, ``a/b.txt``, an absolute path, or a
+    NUL byte) must not be able to escape the chat's asset directory or smuggle
+    path components into the note's link / ``source_refs``. We strip directory
+    components and control characters here, at the ingestion seam, in addition to
+    the authoritative sanitisation the writer (WS9 ``store_binary``) performs.
+    Pure-dot names that resolve to a directory fall back to a fixed name.
+    """
+    # Normalise Windows separators, then take the POSIX basename to drop any
+    # directory components (handles ``..`` traversal and absolute paths).
+    candidate = posixpath.basename(name.replace("\\", "/"))
+    candidate = candidate.replace("\x00", "").strip()
+    if candidate in ("", ".", ".."):
+        return "ingested-file"
+    return candidate
+
+
 def binary_content_hash(data: bytes) -> str:
     """SHA-256 of raw bytes in Terra's self-describing ``sha256:<hex>`` form.
 
@@ -278,7 +299,10 @@ class IngestPipeline:
             When the required parser/OCR backend is not installed (unless
             ``allow_empty_text`` lets the binary be preserved with a stub note).
         """
-        data, resolved_name = self._read_source(source, filename)
+        data, raw_name = self._read_source(source, filename)
+        # Sanitise the name before it reaches the writer, the note body link, or
+        # source_refs — never trust a caller-supplied filename (path traversal).
+        resolved_name = safe_filename(raw_name)
         content_type = detect_mime_type(resolved_name, data)
 
         # 1) Preserve the original binary verbatim through the WS1 write API.

@@ -85,8 +85,8 @@ def _ocr_text(image: Any, *, lang: str | None) -> str:
         "pytesseract",
         feature="OCR",
         package="pytesseract",
-        install="pip install pytesseract` and install Tesseract "
-        "(macOS: `brew install tesseract`)",
+        install="pip install pytesseract (and install the Tesseract engine, "
+        "e.g. macOS: brew install tesseract)",
     )
     # The class is resolved dynamically so this module needs no import-time
     # dependency on pytesseract; fall back to ImportError-style handling.

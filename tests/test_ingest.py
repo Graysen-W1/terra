@@ -28,6 +28,7 @@ from terra.ingest import (
     extract_document,
     extract_image,
     ocr_available,
+    safe_filename,
 )
 from terra.ingest.documents import UnsupportedSourceError, extract_html, extract_plain_text
 
@@ -280,6 +281,34 @@ def test_pipeline_ingests_text_file(tmp_path):
     assert result.note is note
     # content_hash covers the body only and uses the 'sha256:' convention.
     assert result.note.content_hash.startswith("sha256:")
+
+
+def test_safe_filename_strips_path_traversal():
+    assert safe_filename("../../etc/passwd") == "passwd"
+    assert safe_filename("a/b/c.txt") == "c.txt"
+    assert safe_filename("/abs/path/x.png") == "x.png"
+    assert safe_filename("C:\\Windows\\evil.docx") == "evil.docx"
+    assert safe_filename("..") == "ingested-file"
+    assert safe_filename("   ") == "ingested-file"
+    assert safe_filename("ok\x00.txt") == "ok.txt"
+
+
+def test_pipeline_sanitizes_hostile_filename(tmp_path):
+    writer = FakeWriter(tmp_path)
+    pipeline = IngestPipeline(writer)
+    # A hostile filename must not smuggle path components into the binary link,
+    # the note body, or the provenance source_ref.
+    result = pipeline.ingest(
+        b"# hi\n\nbody",
+        case="c",
+        project="p",
+        chat="ch",
+        filename="../../secret/notes.md",
+    )
+    draft, _ = writer.notes[0]
+    assert result.binary.link == "assets/notes.md"
+    assert draft.source_refs[0].path == "assets/notes.md"
+    assert "../" not in draft.body
 
 
 def test_pipeline_ingest_bytes_requires_filename(tmp_path):
