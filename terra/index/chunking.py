@@ -31,7 +31,9 @@ from __future__ import annotations
 import hashlib
 import re
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
+
+from terra.core.models import Chunk
 
 # ATX header: 1–6 leading '#', at least one space, then the title. A trailing run
 # of '#' (closed ATX headers, e.g. ``## Title ##``) is stripped. Up to three leading
@@ -49,47 +51,17 @@ DEFAULT_MAX_CHARS = 1200
 DEFAULT_OVERLAP_CHARS = 100
 
 
-class Chunk(BaseModel):
-    """A single derived chunk of a note, ready to embed and index.
+class _Section(BaseModel):
+    """Internal: a header and the span of body text directly beneath it.
 
-    Carries everything needed to (a) embed and index the text and (b) reconstruct
-    full provenance for any retrieval that surfaces it. ``heading_path`` is the
-    breadcrumb of ancestor headings (outermost first); combined with the note's path
-    and git revision (added downstream by the retriever), it lets every result point
-    back to an exact file + revision + heading.
+    ``heading_breadcrumb`` is the trail of ancestor headers (outermost first) WITH their
+    markdown markers, e.g. ``("# Case", "## Background")`` — matching the canonical
+    :class:`terra.core.models.Chunk` field and so carrying header *level* implicitly.
     """
 
     model_config = {"frozen": True}
 
-    chunk_id: str = Field(description="Stable id: sha1 of note_id + heading_path + ordinal.")
-    note_id: str = Field(description="Id of the source note this chunk derives from.")
-    parent_id: str = Field(description="Owning note id, for small-to-big expansion.")
-    ordinal: int = Field(ge=0, description="0-based position of the chunk within the note.")
-    text: str = Field(description="The chunk body (header line excluded).")
-    heading_path: tuple[str, ...] = Field(
-        default=(), description="Ancestor heading breadcrumb, outermost first."
-    )
-    heading_anchor: str | None = Field(
-        default=None, description="Immediate heading this chunk sits under (None for preamble)."
-    )
-    level: int = Field(ge=0, description="Header depth (1–6); 0 for pre-header preamble.")
-    char_start: int = Field(ge=0, description="Start offset of the chunk body in the note text.")
-    char_end: int = Field(ge=0, description="End offset (exclusive) of the chunk body.")
-
-    @property
-    def breadcrumb(self) -> str:
-        """Human-readable breadcrumb, e.g. ``"Background > Findings"``."""
-        return " > ".join(self.heading_path)
-
-
-class _Section(BaseModel):
-    """Internal: a header and the span of body text directly beneath it."""
-
-    model_config = {"frozen": True}
-
-    level: int
-    heading_path: tuple[str, ...]
-    heading_anchor: str | None
+    heading_breadcrumb: tuple[str, ...]
     body_start: int
     body_end: int
 
@@ -154,9 +126,7 @@ def _parse_sections(text: str) -> list[_Section]:
             if start > preamble_start and text[preamble_start:start].strip():
                 sections.append(
                     _Section(
-                        level=0,
-                        heading_path=(),
-                        heading_anchor=None,
+                        heading_breadcrumb=(),
                         body_start=preamble_start,
                         body_end=start,
                     )
@@ -171,9 +141,7 @@ def _parse_sections(text: str) -> list[_Section]:
 
         sections.append(
             _Section(
-                level=level,
-                heading_path=tuple(t for _, t in stack),
-                heading_anchor=title,
+                heading_breadcrumb=tuple(f"{'#' * lvl} {t}" for lvl, t in stack),
                 body_start=header_end,
                 body_end=len(text),
             )
@@ -183,9 +151,7 @@ def _parse_sections(text: str) -> list[_Section]:
         # No headers at all: the whole note is one preamble section.
         sections.append(
             _Section(
-                level=0,
-                heading_path=(),
-                heading_anchor=None,
+                heading_breadcrumb=(),
                 body_start=preamble_start,
                 body_end=len(text),
             )
@@ -236,8 +202,8 @@ def _split_oversized(body: str, max_chars: int, overlap: int) -> list[tuple[int,
     return windowed
 
 
-def _chunk_id(note_id: str, heading_path: tuple[str, ...], ordinal: int) -> str:
-    raw = f"{note_id}\x00{'\x1f'.join(heading_path)}\x00{ordinal}"
+def _chunk_id(note_id: str, heading_breadcrumb: tuple[str, ...], ordinal: int) -> str:
+    raw = f"{note_id}\x00{'\x1f'.join(heading_breadcrumb)}\x00{ordinal}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]  # noqa: S324  (id, not security)
 
 
@@ -282,14 +248,11 @@ def chunk_markdown(
             abs_start = section.body_start + local_offset
             chunks.append(
                 Chunk(
-                    chunk_id=_chunk_id(note_id, section.heading_path, ordinal),
+                    chunk_id=_chunk_id(note_id, section.heading_breadcrumb, ordinal),
                     note_id=note_id,
-                    parent_id=note_id,
                     ordinal=ordinal,
                     text=part.strip(),
-                    heading_path=section.heading_path,
-                    heading_anchor=section.heading_anchor,
-                    level=section.level,
+                    heading_breadcrumb=list(section.heading_breadcrumb),
                     char_start=abs_start,
                     char_end=abs_start + len(part),
                 )

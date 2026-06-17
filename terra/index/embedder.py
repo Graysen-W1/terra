@@ -38,6 +38,15 @@ class Embedder(Protocol):
     """
 
     @property
+    def model_id(self) -> str:
+        """Stable identifier of the model+revision (e.g. ``"bge-small-en-v1.5"``).
+
+        Recorded in the consistency ledger so that swapping the embedder forces a
+        re-index of every note built with the old one.
+        """
+        ...
+
+    @property
     def dim(self) -> int:
         """Dimensionality of the produced vectors."""
         ...
@@ -89,6 +98,12 @@ class HashingEmbedder:
         if dim < 1:
             raise ValueError("dim must be >= 1")
         self._dim = dim
+
+    @property
+    def model_id(self) -> str:
+        # The dim is part of the id so an index built at one width never silently
+        # mixes with another, and so the ledger can detect the change and re-index.
+        return f"hashing-fallback-{self._dim}d"
 
     @property
     def dim(self) -> int:

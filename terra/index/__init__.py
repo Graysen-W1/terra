@@ -21,6 +21,6 @@ The index tier never owns the source of truth and never writes markdown or the
 relational store directly — all store mutations go through WS1's write API.
 """
 
-from terra.index import chunking, embedder
+from terra.index import chunking, embedder, reindex, retrieval
 
-__all__ = ["chunking", "embedder"]
+__all__ = ["chunking", "embedder", "reindex", "retrieval"]
