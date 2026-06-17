@@ -196,6 +196,14 @@ bounds the blast radius of a crashed holder. `reclaim_expired_locks` clears expi
 double-process a note (Postgres uses `FOR UPDATE SKIP LOCKED`; SQLite claims inside its
 transaction). `complete_reindex(note_id, content_hash)` removes the job once indexing succeeds.
 
+Claims use a **visibility timeout** (`reindex_claim_ttl_seconds`, default 300s): a job is
+re-claimable when it is unclaimed **or** its claim is older than the timeout. This is what
+prevents permanent index drift — a job that **failed** (`run_once` records `index_status=failed`
+and leaves the job on the queue) or whose worker **crashed** mid-process becomes re-claimable
+when its lease expires, and is retried (the `attempts` counter advances each claim, so a poison
+job is observable for a max-attempts/dead-letter policy upstream). Only `complete_reindex`
+removes a job for good.
+
 ### 4.5 The keyword / BM25 leg
 
 `keyword_search(query, *, filters, limit)` is the lexical half of hybrid retrieval — it recovers

@@ -599,6 +599,32 @@ async def test_reindex_queue_claim_and_complete(store: SqliteStore) -> None:
     assert {r[0] for r in remaining} == {"n2"}
 
 
+async def test_reindex_claim_lease_expiry_reclaims_stuck_job(tmp_path: Path) -> None:
+    # A claim whose lease has expired (failed job left on the queue, or a crashed
+    # worker) must be re-claimable, else the note's index drifts permanently.
+    s = SqliteStore(tmp_path / "m.sqlite", reindex_claim_ttl_seconds=0.0)
+    await s.initialize()
+    await _write(s, _ledger("n1"))
+    first = await s.next_reindex_batch(limit=10)
+    assert [j.note_id for j in first] == ["n1"] and first[0].attempts == 1
+    # With a zero-second visibility timeout the claim is immediately expired, so a
+    # job that was claimed-but-never-completed (e.g. it failed) comes back.
+    again = await s.next_reindex_batch(limit=10)
+    assert [j.note_id for j in again] == ["n1"]
+    assert again[0].attempts == 2  # attempt counter advanced
+    # Once completed it is gone for good.
+    await s.complete_reindex("n1", again[0].content_hash)
+    assert await s.next_reindex_batch(limit=10) == []
+    await s.close()
+
+
+async def test_reindex_default_ttl_does_not_reclaim_fresh_claim(store: SqliteStore) -> None:
+    # With the default lease, a freshly claimed job is NOT re-handed-out.
+    await _write(store, _ledger("n1"))
+    assert [j.note_id for j in await store.next_reindex_batch(limit=10)] == ["n1"]
+    assert await store.next_reindex_batch(limit=10) == []
+
+
 async def test_tombstone_purges_derived_rows(store: SqliteStore, tmp_path: Path) -> None:
     note = _make_note_on_disk(tmp_path / "data", "n1", "the quick brown fox")
     await _write(store, _ledger("n1", body=note.body))

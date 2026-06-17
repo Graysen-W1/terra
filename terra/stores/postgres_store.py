@@ -235,6 +235,7 @@ class PostgresStore(MetadataStore):
         pool: asyncpg.Pool | None = None,
         min_size: int = 1,
         max_size: int = 10,
+        reindex_claim_ttl_seconds: float = 300.0,
     ) -> None:
         if dsn is None and pool is None:
             raise StoreError("PostgresStore needs a dsn or a pool")
@@ -244,6 +245,9 @@ class PostgresStore(MetadataStore):
         self._owns_pool = pool is None
         self._min_size = min_size
         self._max_size = max_size
+        # Visibility timeout for re-index claims; see SqliteStore. Prevents a
+        # failed/crashed claim from staying claimed forever (permanent drift).
+        self._claim_ttl = reindex_claim_ttl_seconds
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -452,14 +456,16 @@ class PostgresStore(MetadataStore):
             return []
         pool = self._require()
         async with pool.acquire() as conn, conn.transaction():
-            # SKIP LOCKED lets concurrent re-indexers claim disjoint batches.
+            now = datetime.now(UTC)
+            cutoff = now - timedelta(seconds=self._claim_ttl)
+            # SKIP LOCKED lets concurrent re-indexers claim disjoint batches;
+            # the cutoff reclaims expired/failed claims (visibility timeout).
             rows = await conn.fetch(
                 "SELECT note_id, content_hash, enqueued_at, attempts "
-                "FROM reindex_queue WHERE claimed_at IS NULL "
-                "ORDER BY enqueued_at LIMIT $1 FOR UPDATE SKIP LOCKED",
-                limit,
+                "FROM reindex_queue WHERE claimed_at IS NULL OR claimed_at <= $1 "
+                "ORDER BY enqueued_at LIMIT $2 FOR UPDATE SKIP LOCKED",
+                cutoff, limit,
             )
-            now = datetime.now(UTC)
             jobs: list[ReindexJob] = []
             for r in rows:
                 await conn.execute(

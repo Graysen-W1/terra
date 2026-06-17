@@ -334,10 +334,19 @@ class SqliteStore(MetadataStore):
     """
 
     def __init__(
-        self, db_path: str | Path, *, data_root: str | Path | None = None
+        self,
+        db_path: str | Path,
+        *,
+        data_root: str | Path | None = None,
+        reindex_claim_ttl_seconds: float = 300.0,
     ) -> None:
         self._db = AsyncApsw(db_path)
         self._data_root = Path(data_root) if data_root is not None else None
+        # Visibility timeout for re-index claims: a claimed job whose claim is
+        # older than this is re-claimable. This is what prevents a FAILED job
+        # (left on the queue with index_status=failed) or a crashed worker's
+        # claim from staying claimed forever (= permanent index drift).
+        self._claim_ttl = reindex_claim_ttl_seconds
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -543,12 +552,17 @@ class SqliteStore(MetadataStore):
     async def next_reindex_batch(self, *, limit: int) -> Sequence[ReindexJob]:
         if limit < 1:
             return []
-        now = _iso(datetime.now(UTC))
+        now_dt = datetime.now(UTC)
+        now = _iso(now_dt)
+        # Reclaim jobs that are unclaimed OR whose claim lease has expired (the
+        # worker crashed, or the job failed and was left on the queue).
+        cutoff = _iso(now_dt - timedelta(seconds=self._claim_ttl))
         async with self._db.transaction() as run:
             rows = await run(
                 "SELECT note_id, content_hash, enqueued_at, attempts FROM reindex_queue "
-                "WHERE claimed_at IS NULL ORDER BY enqueued_at LIMIT ?",
-                (limit,),
+                "WHERE claimed_at IS NULL OR claimed_at <= ? "
+                "ORDER BY enqueued_at LIMIT ?",
+                (cutoff, limit),
             )
             jobs = [
                 ReindexJob(
