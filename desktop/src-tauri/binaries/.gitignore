@@ -1,0 +1,5 @@
+# Built engine sidecars are large build artifacts staged by
+# scripts/sidecar_pyinstaller.sh — never commit them. Keep the directory.
+terra-engine-*
+*
+!.gitignore

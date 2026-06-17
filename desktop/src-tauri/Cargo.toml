@@ -1,0 +1,42 @@
+[package]
+name = "terra-desktop"
+version = "0.1.0"
+description = "Terra Desktop — local-first, sovereign agent memory (macOS)"
+authors = ["Terra"]
+edition = "2021"
+rust-version = "1.77"
+
+# The Rust shell is intentionally thin: it boots the Terra engine (a PyInstaller
+# sidecar) on localhost, waits for it to become healthy, and serves the web UI
+# in `../src`. All product logic lives in the Python engine and the web UI — the
+# Rust layer only manages the sidecar process lifecycle. See docs/desktop.md.
+
+[[bin]]
+name = "terra-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-shell = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-log = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+
+[features]
+# Used for production builds or when no dev server is specified. DO NOT REMOVE.
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+# Optimize the macOS bundle for size — the engine sidecar and ONNX embedder
+# dominate the download, so keep the Rust shell lean.
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

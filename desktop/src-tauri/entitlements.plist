@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!--
+    Hardened Runtime entitlements required for Apple notarization.
+
+    The Terra engine is a PyInstaller binary: the embedded CPython loads
+    compiled extension modules at runtime, which the Hardened Runtime blocks
+    unless we allow unsigned-executable-memory / dyld env vars and disable
+    library validation (so the app process can load the separately-signed
+    sidecar's libraries). These are the standard entitlements for shipping a
+    PyInstaller/embedded-interpreter sidecar under notarization.
+
+    Terra makes no outbound connections off the machine; the engine binds
+    loopback only. The network-client entitlement is present solely so the
+    webview can reach 127.0.0.1.
+  -->
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+  <key>com.apple.security.cs.allow-dyld-environment-variables</key>
+  <true/>
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+  <key>com.apple.security.network.client</key>
+  <true/>
+</dict>
+</plist>
