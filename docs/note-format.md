@@ -71,8 +71,9 @@ misspelled key makes `parse_note()` fail loudly rather than silently dropping da
   canonical form (`terra.core.models.canonicalize_body`): **LF line endings and exactly
   one trailing newline** (an empty body stays empty). `parse_note()` also normalises
   CRLF/CR to `\n` on read.
-- The body is written **verbatim** after the closing `---`; for a canonical body,
-  serialize→parse roundtrips it byte-for-byte.
+- `serialize_note()` writes the body in **canonical** form after the closing `---`, so
+  the on-disk file always matches the form the content hash is taken over; serialize→parse
+  roundtrips a canonical body byte-for-byte.
 - ATX headings (`#`–`######`) are **load-bearing** (see §4): they double as WS3 chunk
   boundaries and as provenance breadcrumbs.
 

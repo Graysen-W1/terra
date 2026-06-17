@@ -92,6 +92,20 @@ def test_canonical_body_roundtrips_and_hash_is_line_ending_stable():
     assert parse_note(serialize_note(crlf)).body == crlf.body
 
 
+def test_serialize_canonicalizes_body_on_disk():
+    # Even a note assembled with a non-canonical body (e.g. via model_validate, bypassing
+    # Note.create) is serialized with the canonical single trailing newline.
+    note = Note.model_validate(
+        {
+            **_sample_note().frontmatter(),
+            "body": "no trailing newline",
+        }
+    )
+    text = serialize_note(note)
+    assert text.endswith("no trailing newline\n")
+    assert not text.endswith("no trailing newline\n\n")
+
+
 # ---------------------------------------------------------------------------
 # split_frontmatter error handling (no silent failures)
 # ---------------------------------------------------------------------------

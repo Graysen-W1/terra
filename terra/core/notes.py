@@ -31,7 +31,7 @@ from typing import Any
 import yaml
 
 from terra.core.links import extract_links
-from terra.core.models import Note, compute_content_hash
+from terra.core.models import Note, canonicalize_body, compute_content_hash
 
 __all__ = [
     "NoteParseError",
@@ -133,8 +133,11 @@ def serialize_note(note: Note) -> str:
 
     Returns a string only — **writing is the WS1 write path's responsibility**. The
     frontmatter mapping comes straight from :meth:`Note.frontmatter` (the model owns
-    field order and JSON rendering); the body is written verbatim so the transform
-    roundtrips.
+    field order and JSON rendering); the body is written in canonical form (LF, single
+    trailing newline — see :func:`terra.core.models.canonicalize_body`) so the on-disk
+    file always matches the form the content hash is taken over and diffs stay tidy.
+    Notes built via ``Note.create``/``with_body`` already hold a canonical body, so this
+    is a no-op for them and keeps serialize→parse byte-stable.
     """
 
     yaml_text = yaml.safe_dump(
@@ -143,7 +146,7 @@ def serialize_note(note: Note) -> str:
         allow_unicode=True,
         default_flow_style=False,
     )
-    return f"{_DELIMITER}\n{yaml_text}{_DELIMITER}\n{note.body}"
+    return f"{_DELIMITER}\n{yaml_text}{_DELIMITER}\n{canonicalize_body(note.body)}"
 
 
 # NOTE: ``compute_content_hash`` is imported from :mod:`terra.core.models` and
