@@ -54,7 +54,7 @@ from terra.core.models import (
 from terra.stores.sqlite_store import _read_note_from_disk
 
 if TYPE_CHECKING:
-    import asyncpg  # type: ignore[import-untyped]
+    import asyncpg
 
 # ---------------------------------------------------------------------------
 # Schema (Postgres dialect)

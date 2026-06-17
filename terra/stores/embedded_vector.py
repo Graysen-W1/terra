@@ -91,7 +91,7 @@ class AsyncApsw:
         conn = apsw.Connection(self._path)
         if self._load_vec:
             try:
-                import sqlite_vec  # type: ignore[import-untyped]
+                import sqlite_vec
             except ImportError as exc:  # pragma: no cover
                 raise StoreError(
                     "sqlite-vec is required for the embedded vector index; "
@@ -164,7 +164,11 @@ class AsyncApsw:
         """
         async with self._lock:
             conn = self._require()
-            await anyio.to_thread.run_sync(lambda: conn.execute("BEGIN"))
+            # BEGIN IMMEDIATE takes the write lock up front. Under WAL with multiple
+            # PROCESSES (e.g. the crash harness) a deferred BEGIN that reads then
+            # writes can fail to upgrade (SQLITE_BUSY_SNAPSHOT); IMMEDIATE + the
+            # busy_timeout serializes cross-process writers cleanly instead.
+            await anyio.to_thread.run_sync(lambda: conn.execute("BEGIN IMMEDIATE"))
             try:
                 async def run(
                     sql: str, params: Sequence[Any] | None = None
@@ -420,6 +424,23 @@ class SqliteVecIndex(VectorIndex):
             f"SELECT DISTINCT note_id FROM {self._meta_table}"
         )
         return {r[0] for r in rows}
+
+    async def snapshot(self) -> dict[str, list[tuple[str, int, str]]]:
+        """Deterministic content map: ``note_id -> sorted [(chunk_id, ordinal, text)]``.
+
+        Used by the consistency proof to assert an index rebuilt from markdown is
+        equivalent to the one before. Excludes the raw float vectors (float storage
+        is not a reliable equality key); chunk identity + text is the rebuild signal
+        and the embedder is deterministic for a given body.
+        """
+        rows = await self._db.execute(
+            f"SELECT note_id, chunk_id, ordinal, text FROM {self._meta_table} "
+            f"ORDER BY note_id, chunk_id"
+        )
+        out: dict[str, list[tuple[str, int, str]]] = {}
+        for note_id, chunk_id, ordinal, text in rows:
+            out.setdefault(note_id, []).append((chunk_id, int(ordinal), text))
+        return out
 
 
 def _distance_to_score(distance: float) -> float:

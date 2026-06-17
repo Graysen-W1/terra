@@ -176,7 +176,7 @@ class OnnxEmbedder:
         # Import heavy optional deps lazily so merely importing this module (e.g.
         # for the pure pooling helpers) never requires the desktop extras.
         try:
-            import onnxruntime as ort  # type: ignore[import-untyped]
+            import onnxruntime as ort
             from tokenizers import Tokenizer
         except ImportError as exc:  # pragma: no cover - exercised via packaging
             raise EmbedderError(
