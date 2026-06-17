@@ -226,6 +226,11 @@ class SqliteVecIndex(VectorIndex):
     ) -> None:
         if embedding_dim < 1:
             raise StoreError(f"embedding_dim must be >= 1, got {embedding_dim}")
+        # The table name is interpolated into DDL/DML (it cannot be bound as a
+        # parameter), so constrain it to a plain identifier as a guard even though
+        # it is developer-set, not user input.
+        if not table.isidentifier():
+            raise StoreError(f"table must be a valid identifier, got {table!r}")
         self._embedding_dim = embedding_dim
         self._vec_table = table
         self._meta_table = f"{table}_meta"

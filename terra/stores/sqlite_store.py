@@ -742,8 +742,11 @@ def _read_note_from_disk(
     missing. Runs in a worker thread (blocking IO). Uses python-frontmatter so the
     parse matches WS2's on-disk format.
     """
-    path = data_root / location.relpath
-    if not path.is_file():
+    # Defense in depth: a malformed ledger location must not let us read outside
+    # the markdown root (slug validation proper is WS2's, but reads stay contained).
+    root = data_root.resolve()
+    path = (data_root / location.relpath).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
         return None
     import frontmatter
 
