@@ -229,6 +229,7 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS ledger (
     note_id TEXT PRIMARY KEY,
     case_name TEXT NOT NULL, project TEXT NOT NULL, chat TEXT NOT NULL, filename TEXT,
+    is_memory INTEGER NOT NULL DEFAULT 0,
     content_hash TEXT NOT NULL,
     index_status TEXT NOT NULL,
     indexed_hash TEXT,
@@ -467,14 +468,15 @@ class _SqliteTransaction(MetadataTransaction):
         elif entry.version != 1:
             raise ConcurrencyError(f"first write of {entry.note_id} must be version 1")
         self._conn.execute(
-            "INSERT INTO ledger(note_id, case_name, project, chat, filename, content_hash, "
+            "INSERT INTO ledger(note_id, case_name, project, chat, filename, is_memory, content_hash, "
             "index_status, indexed_hash, version, embedder_model, embedder_dim, git_rev, "
             "created_at, updated_at, indexed_at, deleted_at, error) "
-            "VALUES(:note_id,:case_name,:project,:chat,:filename,:content_hash,:index_status,"
+            "VALUES(:note_id,:case_name,:project,:chat,:filename,:is_memory,:content_hash,:index_status,"
             ":indexed_hash,:version,:embedder_model,:embedder_dim,:git_rev,:created_at,"
             ":updated_at,:indexed_at,:deleted_at,:error) "
             "ON CONFLICT(note_id) DO UPDATE SET case_name=excluded.case_name, project=excluded.project, "
-            "chat=excluded.chat, filename=excluded.filename, content_hash=excluded.content_hash, "
+            "chat=excluded.chat, filename=excluded.filename, is_memory=excluded.is_memory, "
+            "content_hash=excluded.content_hash, "
             "index_status=excluded.index_status, indexed_hash=excluded.indexed_hash, "
             "version=excluded.version, embedder_model=excluded.embedder_model, "
             "embedder_dim=excluded.embedder_dim, git_rev=excluded.git_rev, "
@@ -513,6 +515,7 @@ def _row_to_entry(row: sqlite3.Row) -> LedgerEntry:
             chat=row["chat"],
             note_id=row["note_id"],
             filename=row["filename"],
+            is_memory=bool(row["is_memory"]),
         ),
         content_hash=row["content_hash"],
         index_status=IndexStatus(row["index_status"]),
@@ -536,6 +539,7 @@ def _entry_to_params(entry: LedgerEntry) -> dict[str, object]:
         "project": entry.location.project,
         "chat": entry.location.chat,
         "filename": entry.location.filename,
+        "is_memory": 1 if entry.location.is_memory else 0,
         "content_hash": entry.content_hash,
         "index_status": entry.index_status.value,
         "indexed_hash": entry.indexed_hash,

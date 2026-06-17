@@ -263,12 +263,21 @@ class NoteLocation(BaseModel):
     chat: str
     note_id: str
     filename: str | None = None
+    is_memory: bool = Field(
+        default=False,
+        description="True for a distilled memory note under the chat's `memory/` subfolder.",
+    )
 
     @property
     def relpath(self) -> str:
-        """Repo/data-root-relative path to the markdown file."""
+        """Repo/data-root-relative path to the markdown file.
+
+        A memory note lives under the chat's ``memory/`` subfolder; an ordinary note sits
+        directly in the chat directory.
+        """
         name = self.filename or f"{self.note_id}.md"
-        return f"cases/{self.case}/projects/{self.project}/chats/{self.chat}/{name}"
+        base = f"cases/{self.case}/projects/{self.project}/chats/{self.chat}"
+        return f"{base}/memory/{name}" if self.is_memory else f"{base}/{name}"
 
 
 # ---------------------------------------------------------------------------

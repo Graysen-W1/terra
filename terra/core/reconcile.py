@@ -24,7 +24,6 @@ from terra.core.layout import (
     InvalidSlugError,
     ParsedNotePath,
     parse_note_path,
-    path_for_note_location,
 )
 from terra.core.models import (
     IndexStatus,
@@ -35,7 +34,7 @@ from terra.core.models import (
     utcnow,
 )
 from terra.core.notes import parse_note
-from terra.core.write_path import TMP_SUFFIX, Indexer
+from terra.core.write_path import TMP_SUFFIX, Indexer, resolve_note_path
 
 
 class ReconcileReport(BaseModel):
@@ -144,7 +143,7 @@ class Reconciler:
             report.purged_vectors += 1
             return
 
-        path = path_for_note_location(self.data_root, entry.location)
+        path = resolve_note_path(self.data_root, entry.location)
         if not path.exists():
             # Ledger row, no file: the markdown truth says this note is gone.
             await self.store.tombstone(entry.note_id)
@@ -196,6 +195,7 @@ class Reconciler:
             project=parsed.location.project,
             chat=parsed.location.chat,
             note_id=note.id,
+            is_memory=parsed.is_memory,
         )
         entry = ledger.build_pending_entry(note, location, version=1)
         entry = entry.model_copy(update={"content_hash": disk_hash})
@@ -223,10 +223,12 @@ class Reconciler:
         return swept
 
     def _iter_note_files(self) -> Iterator[tuple[Path, ParsedNotePath]]:
-        """Yield ``(path, coordinates)`` for every chat-level note on disk.
+        """Yield ``(path, coordinates)`` for every note on disk — chat notes AND per-chat
+        ``memory/`` notes alike.
 
-        Memory-folder notes are skipped pending the layout work to model their path in
-        ``NoteLocation`` (WS2); the standard chat note path is fully covered.
+        Memory notes are mission-central (the distilled saved memories agents traverse), so
+        they must be reconciled and restored by a full rebuild exactly like chat notes;
+        ``parsed.is_memory`` distinguishes them downstream.
         """
         cases = self.data_root / CASES_DIR
         if not cases.exists():
@@ -236,8 +238,6 @@ class Reconciler:
                 parsed = parse_note_path(self.data_root, path)
             except InvalidSlugError:
                 continue  # not a recognizable note path; ignore
-            if parsed.is_memory:
-                continue
             yield path, parsed
 
     def _safe_parse(self, path: Path) -> Note | None:

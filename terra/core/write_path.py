@@ -27,10 +27,24 @@ from typing import Protocol
 
 from terra.core import ledger
 from terra.core.interfaces import MetadataStore, VectorIndex
-from terra.core.layout import path_for_note_location
+from terra.core.layout import memory_note_path, path_for_note_location
 from terra.core.locking import DEFAULT_LOCK_TTL_SECONDS, note_write_lock
 from terra.core.models import EmbeddedChunk, IndexStatus, LedgerEntry, Note, NoteLocation
 from terra.core.notes import parse_note, serialize_note
+
+
+def resolve_note_path(data_root: Path | str, location: NoteLocation) -> Path:
+    """Resolve a :class:`NoteLocation` to its absolute, slug-validated markdown path.
+
+    Branches on ``is_memory`` so per-chat *distilled memory* notes land under the chat's
+    ``memory/`` subfolder (via WS2's ``memory_note_path``), while ordinary notes resolve via
+    ``path_for_note_location``. Both the write path and reconciliation route every path
+    lookup through here, so memory notes are first-class everywhere — writable through the
+    write path and restorable by a full rebuild from markdown.
+    """
+    if location.is_memory:
+        return memory_note_path(data_root, location, location.note_id)
+    return path_for_note_location(data_root, location)
 
 # ---------------------------------------------------------------------------
 # Injected collaborators (kept as Protocols so the core never imports WS3/WS6 code)
@@ -134,7 +148,7 @@ class WritePath:
         if not note.hash_matches():  # defensive: never persist a note whose hash lies
             raise ValueError(f"note {note.id} content_hash does not match its body")
 
-        path = path_for_note_location(self.data_root, location)
+        path = resolve_note_path(self.data_root, location)
         async with note_write_lock(self.store, note.id, owner, ttl_seconds=self.lock_ttl_seconds):
             previous = await self.store.get_ledger_entry(note.id)
 
@@ -170,7 +184,7 @@ class WritePath:
         if we die after tombstoning but before purging vectors, reconciliation purges the
         vectors of tombstoned notes. Vector deletion is idempotent.
         """
-        path = path_for_note_location(self.data_root, location)
+        path = resolve_note_path(self.data_root, location)
         async with note_write_lock(self.store, note_id, owner, ttl_seconds=self.lock_ttl_seconds):
             try:
                 os.remove(path)
@@ -238,7 +252,7 @@ class ReindexWorker:
             await self.store.complete_reindex(note_id, content_hash)  # nothing to index
             return False
 
-        path = path_for_note_location(self.data_root, entry.location)
+        path = resolve_note_path(self.data_root, entry.location)
         try:
             note = parse_note(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -278,4 +292,5 @@ __all__ = [
     "WritePath",
     "atomic_write_bytes",
     "atomic_write_text",
+    "resolve_note_path",
 ]

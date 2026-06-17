@@ -70,8 +70,10 @@ def _note(body: str, type_: NoteType = NoteType.memory) -> Note:
     return Note.create(body=body, type=type_, tags=["t"])
 
 
-def _loc(note: Note, *, case="c1", project="p1", chat="ch1") -> NoteLocation:
-    return NoteLocation(case=case, project=project, chat=chat, note_id=note.id)
+def _loc(note: Note, *, case="c1", project="p1", chat="ch1", is_memory=False) -> NoteLocation:
+    return NoteLocation(
+        case=case, project=project, chat=chat, note_id=note.id, is_memory=is_memory
+    )
 
 
 def _assert_no_corruption(env: Env) -> None:
@@ -334,6 +336,68 @@ def test_full_rebuild_matches_incremental_index(tmp_path):
         assert set(incremental) == set(rebuilt) == {n.id for n in notes}
         assert incremental == rebuilt, "rebuilt index diverges from markdown-derived index"
         _assert_no_corruption(env)
+        await env.close()
+
+    anyio.run(scenario)
+
+
+# --------------------------------------------------------------------------- #
+# Per-chat memory-folder notes are first-class (WS1-fix)
+# --------------------------------------------------------------------------- #
+
+
+def test_memory_note_roundtrips_through_write_path_and_rebuild(tmp_path):
+    """A distilled `memory/` note must be writable via the write path, survive reconciliation
+    without a false tombstone, and be restored by a full rebuild from markdown."""
+    from terra.core.write_path import resolve_note_path
+
+    async def scenario():
+        env = await Env(tmp_path).setup()
+        note = _note("# Distilled\n\nThe user prefers dark mode.")
+        loc = _loc(note, is_memory=True)
+
+        entry = await env.writer.write_note(note, loc, owner=OWNER)
+        # It lands under the chat's memory/ subfolder, not the chat root.
+        path = resolve_note_path(tmp_path, loc)
+        assert path.exists()
+        assert path.parent.name == "memory"
+        assert "/memory/" in loc.relpath
+
+        await env.worker.drain()
+        entry = await env.store.get_ledger_entry(note.id)
+        assert ledger.is_index_current(entry)
+        assert entry.location.is_memory is True
+
+        # Reconciliation must NOT tombstone a present memory note (path resolves correctly).
+        report = await env.reconciler.reconcile()
+        assert report.tombstoned == 0
+        entry = await env.store.get_ledger_entry(note.id)
+        assert entry.index_status is not IndexStatus.tombstone
+
+        # Full rebuild from markdown restores the memory note's vectors.
+        await env.reconciler.rebuild_index()
+        assert note.id in env.vector.snapshot()
+        _assert_no_corruption(env)
+        await env.close()
+
+    anyio.run(scenario)
+
+
+def test_memory_and_chat_notes_coexist_in_rebuild(tmp_path):
+    """A chat note and a memory note with distinct ids both round-trip and rebuild."""
+    async def scenario():
+        env = await Env(tmp_path).setup()
+        chat_note = _note("chat body\n\npara")
+        mem_note = _note("memory body\n\npara")
+        await env.writer.write_note(chat_note, _loc(chat_note), owner=OWNER)
+        await env.writer.write_note(mem_note, _loc(mem_note, is_memory=True), owner=OWNER)
+        await env.worker.drain()
+
+        incremental = env.vector.snapshot()
+        await env.reconciler.rebuild_index()
+        rebuilt = env.vector.snapshot()
+        assert set(incremental) == set(rebuilt) == {chat_note.id, mem_note.id}
+        assert incremental == rebuilt
         await env.close()
 
     anyio.run(scenario)

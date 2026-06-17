@@ -45,8 +45,11 @@ lower-case in code: `pending, indexing, indexed, stale, failed, tombstone` — s
 
 **Backend mapping note (for WS5).** `LedgerEntry` nests a `NoteLocation`, but a relational
 table is flat. Map the nested object to columns directly: `location.case → case`,
-`location.project → project`, `location.chat → chat`, `location.filename → filename` (or
-recompute `rel_path` from the location). The `content_hash` canonicalization is centralized in
+`location.project → project`, `location.chat → chat`, `location.filename → filename`,
+`location.is_memory → is_memory` (or recompute `rel_path` from the location). **`is_memory`
+must be persisted** (or `rel_path` stored) — without it, a distilled `memory/`-folder note is
+resolved to the wrong path on reconcile and falsely tombstoned. A memory note lives at
+`.../chats/<chat>/memory/<id>.md`; an ordinary note at `.../chats/<chat>/<id>.md`. The `content_hash` canonicalization is centralized in
 `terra.core.models.compute_content_hash` (LF, single trailing newline) — backends must hash
 through it, never re-implement it, so the write-time and reconcile-time hashes always agree.
 The keyword/FTS index is a **derived** index like the vector index: a backend may maintain it
