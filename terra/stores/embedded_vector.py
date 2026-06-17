@@ -26,7 +26,7 @@ candidate scope." Passing those candidates is an optional extension to
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -335,7 +335,7 @@ class SqliteVecIndex(VectorIndex):
         self,
         query_vector: Sequence[float],
         *,
-        note_ids: Sequence[str] | None = None,
+        note_ids: Collection[str] | None = None,
         filters: RetrievalFilter | None = None,
         limit: int = 20,
     ) -> Sequence[ScoredChunk]:

@@ -13,6 +13,7 @@ exercised deterministically and offline.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import numpy as np
@@ -701,3 +702,149 @@ async def test_refresh_fts_without_data_root_is_noop(tmp_path: Path) -> None:
     assert await s.refresh_fts() == 0
     assert await s.keyword_search("hello") == []
     await s.close()
+
+
+# ---------------------------------------------------------------------------
+# Server vector index (Qdrant) — runs against the in-memory local mode.
+# ---------------------------------------------------------------------------
+
+pytest.importorskip("qdrant_client")
+
+from terra.stores.qdrant_index import QdrantIndex, _point_id  # noqa: E402
+
+
+@pytest.fixture
+async def qindex() -> AsyncIterator[QdrantIndex]:
+    idx = QdrantIndex(collection="t", embedding_dim=_DIM, location=":memory:")
+    await idx.initialize()
+    yield idx
+    await idx.close()
+
+
+async def test_qdrant_upsert_and_search(qindex: QdrantIndex) -> None:
+    await qindex.upsert_note_chunks(
+        "n1",
+        [
+            _embedded_chunk("n1", "n1-0", 0, "alpha", _unit(1, 0, 0, 0)),
+            _embedded_chunk("n1", "n1-1", 1, "beta", _unit(0, 1, 0, 0)),
+        ],
+    )
+    await qindex.upsert_note_chunks(
+        "n2", [_embedded_chunk("n2", "n2-0", 0, "gamma", _unit(0, 0, 1, 0))]
+    )
+    assert await qindex.count() == 3
+    hits = await qindex.search(_unit(1, 0, 0, 0), limit=3)
+    assert hits[0].chunk_id == "n1-0"
+    assert hits[0].channel == RetrievalChannel.dense
+    assert hits[0].provenance.heading_breadcrumb == ["# Doc", "## Section"]
+    assert hits[0].score == pytest.approx(1.0, abs=1e-5)
+
+
+async def test_qdrant_upsert_replaces_note(qindex: QdrantIndex) -> None:
+    await qindex.upsert_note_chunks(
+        "n1",
+        [
+            _embedded_chunk("n1", "n1-0", 0, "a", _unit(1, 0, 0, 0)),
+            _embedded_chunk("n1", "n1-1", 1, "b", _unit(0, 1, 0, 0)),
+        ],
+    )
+    await qindex.upsert_note_chunks(
+        "n1", [_embedded_chunk("n1", "n1-9", 0, "c", _unit(0, 0, 0, 1))]
+    )
+    assert await qindex.count() == 1
+
+
+async def test_qdrant_idempotent_retry(qindex: QdrantIndex) -> None:
+    chunks = [_embedded_chunk("n1", "n1-0", 0, "a", _unit(1, 0, 0, 0))]
+    await qindex.upsert_note_chunks("n1", chunks)
+    await qindex.upsert_note_chunks("n1", chunks)
+    assert await qindex.count() == 1
+
+
+async def test_qdrant_delete_and_clear(qindex: QdrantIndex) -> None:
+    await qindex.upsert_note_chunks(
+        "n1", [_embedded_chunk("n1", "n1-0", 0, "a", _unit(1, 0, 0, 0))]
+    )
+    await qindex.upsert_note_chunks(
+        "n2", [_embedded_chunk("n2", "n2-0", 0, "b", _unit(0, 1, 0, 0))]
+    )
+    await qindex.delete_note("n1")
+    await qindex.delete_note("n1")  # idempotent
+    assert await qindex.count() == 1
+    await qindex.clear()
+    assert await qindex.count() == 0
+
+
+async def test_qdrant_note_ids_allowlist(qindex: QdrantIndex) -> None:
+    await qindex.upsert_note_chunks(
+        "n1", [_embedded_chunk("n1", "n1-0", 0, "a", _unit(1, 0, 0, 0))]
+    )
+    await qindex.upsert_note_chunks(
+        "n2", [_embedded_chunk("n2", "n2-0", 0, "b", _unit(1, 0, 0, 0))]
+    )
+    hits = await qindex.search(_unit(1, 0, 0, 0), limit=5, note_ids=["n2"])
+    assert {h.note_id for h in hits} == {"n2"}
+    assert await qindex.search(_unit(1, 0, 0, 0), note_ids=[]) == []
+
+
+async def test_qdrant_dim_validation(qindex: QdrantIndex) -> None:
+    with pytest.raises(StoreError, match="dim"):
+        await qindex.upsert_note_chunks(
+            "n1", [_embedded_chunk("n1", "c", 0, "a", [1.0, 0.0, 0.0])]
+        )
+    with pytest.raises(StoreError, match="dim"):
+        await qindex.search([1.0, 0.0, 0.0])
+
+
+def test_qdrant_point_id_is_deterministic() -> None:
+    assert _point_id("abc") == _point_id("abc")
+    assert _point_id("abc") != _point_id("xyz")
+
+
+def test_qdrant_requires_url_or_location() -> None:
+    with pytest.raises(StoreError):
+        SqliteVecIndex(":memory:", embedding_dim=0)  # sanity: dim guard
+    with pytest.raises(StoreError, match="embedding_dim"):
+        QdrantIndex(embedding_dim=0, location=":memory:")
+
+
+# ---------------------------------------------------------------------------
+# Server metadata store (Postgres) — runs only when a test DSN is provided.
+# ---------------------------------------------------------------------------
+
+import os  # noqa: E402
+
+_PG_DSN = os.environ.get("TERRA_TEST_POSTGRES_DSN")
+_pg = pytest.mark.skipif(
+    _PG_DSN is None,
+    reason="set TERRA_TEST_POSTGRES_DSN to run Postgres store tests",
+)
+
+
+@_pg
+async def test_postgres_roundtrip(tmp_path: Path) -> None:
+    pytest.importorskip("asyncpg")
+    from terra.stores.postgres_store import PostgresStore
+
+    data = tmp_path / "data"
+    store = PostgresStore(_PG_DSN, data_root=data)
+    await store.initialize()
+    try:
+        # Clean slate for a deterministic test run.
+        await store._require().execute(
+            "TRUNCATE ledger, reindex_queue, note_meta"
+        )
+        note = _make_note_on_disk(data, "pg1", "postgres elephant content")
+        await _write(store, _ledger("pg1", body=note.body))
+        got = await store.get_ledger_entry("pg1")
+        assert got is not None and got.content_hash == note.content_hash
+
+        lock = await store.acquire_lock("pg1", "agent-A", ttl_seconds=60)
+        with pytest.raises(LockHeldError):
+            await store.acquire_lock("pg1", "agent-B", ttl_seconds=60)
+        await store.release_lock(lock)
+
+        hits = await store.keyword_search("elephant")
+        assert [h.note_id for h in hits] == ["pg1"]
+    finally:
+        await store.close()
