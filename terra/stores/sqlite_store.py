@@ -828,16 +828,37 @@ def _read_note_from_disk(
     post = frontmatter.load(str(path))
     meta = post.metadata
     note_type = meta.get("type")
-    created = meta.get("created")
-    created_iso = created.isoformat() if hasattr(created, "isoformat") else created
     tags_raw = meta.get("tags") or []
     tags = [str(t) for t in tags_raw] if isinstance(tags_raw, list) else []
     return (
         str(note_type) if note_type is not None else None,
-        str(created_iso) if created_iso is not None else None,
+        _canonical_created(meta.get("created")),
         tags,
         post.content,
     )
+
+
+def _canonical_created(value: object) -> str | None:
+    """Normalize a frontmatter ``created`` value to canonical UTC ISO-8601.
+
+    SQLite compares ``created`` as text, so lexicographic order must equal
+    chronological order: that requires a single zero-padded, UTC, offset-bearing
+    format for every row (and agreement with the Postgres timestamptz backend).
+    A datetime (naive treated as UTC) or an ISO string is canonicalized; an
+    unparseable value is returned as-is rather than dropped.
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        try:
+            dt = datetime.fromisoformat(str(value))
+        except ValueError:
+            return str(value)  # non-ISO custom string: keep verbatim
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).isoformat()
 
 
 def _fts_query(query: str) -> str:
