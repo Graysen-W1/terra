@@ -216,11 +216,19 @@ def parse_note_path(root: Path | str, path: Path | str) -> ParsedNotePath:
         raise InvalidSlugError(f"{path!r} is not a {NOTE_SUFFIX} note")
     note_id = parts[-1][: -len(NOTE_SUFFIX)]
 
-    # Expected: cases/<case>/projects/<project>/chats/<chat>[/memory]/<id>.md
-    is_memory = len(parts) >= 2 and parts[-2] == MEMORY_DIR
-    head = parts[:-2] if is_memory else parts[:-1]
+    # Disambiguate chat vs memory note by DEPTH, not by name, so a chat literally named
+    # "memory" still round-trips (chat note = 7 segments, memory note = 8 with a trailing
+    # "memory" dir). Matching on ``parts[-2] == "memory"`` alone would misread such a chat.
+    #   chat note:   cases/<case>/projects/<project>/chats/<chat>/<id>.md          (7)
+    #   memory note: cases/<case>/projects/<project>/chats/<chat>/memory/<id>.md   (8)
     expected = (CASES_DIR, None, PROJECTS_DIR, None, CHATS_DIR, None)
-    if len(head) != len(expected):
+    if len(parts) == len(expected) + 1:
+        is_memory = False
+        head = parts[:-1]
+    elif len(parts) == len(expected) + 2 and parts[-2] == MEMORY_DIR:
+        is_memory = True
+        head = parts[:-2]
+    else:
         raise InvalidSlugError(f"{path!r} does not match the chat layout")
     for got, want in zip(head, expected, strict=True):
         if want is not None and got != want:

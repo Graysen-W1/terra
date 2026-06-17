@@ -95,6 +95,23 @@ def test_parse_note_path_rejects_outside_root(tmp_path):
         layout.parse_note_path(tmp_path, "/etc/passwd.md")
 
 
+def test_parse_note_path_roundtrips_chat_named_memory(tmp_path):
+    # Regression: a chat literally named "memory" must still round-trip. Disambiguation
+    # is by path depth, not by matching the trailing dir name against MEMORY_DIR.
+    loc = ChatLocation("caseA", "projB", "memory")
+    chat_note = layout.note_path(tmp_path, loc, "note1")
+    parsed = layout.parse_note_path(tmp_path, chat_note)
+    assert parsed.location == loc
+    assert parsed.note_id == "note1"
+    assert parsed.is_memory is False
+    # And a memory note *inside* a chat named "memory" is still detected as a memory note.
+    mem_note = layout.memory_note_path(tmp_path, loc, "m1")
+    parsed_mem = layout.parse_note_path(tmp_path, mem_note)
+    assert parsed_mem.location == loc
+    assert parsed_mem.is_memory is True
+    assert parsed_mem.note_id == "m1"
+
+
 def test_path_for_note_location_interop():
     nl = NoteLocation(case="c1", project="p1", chat="ch1", note_id="n1")
     assert layout.path_for_note_location("/root", nl) == Path(
