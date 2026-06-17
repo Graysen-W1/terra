@@ -29,7 +29,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal, Protocol, cast, runtime_checkable
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from terra.core.models import (
@@ -349,6 +349,18 @@ class TerraService(Protocol):
 
     async def get_backlinks(self, note_id: str) -> list[NoteRef]: ...
 
+    # -- ingestion (document/image -> markdown note + preserved binary) -----
+    async def ingest(
+        self,
+        case_id: str,
+        project_id: str,
+        chat_id: str,
+        *,
+        filename: str,
+        content_type: str | None,
+        data: bytes,
+    ) -> NoteView: ...
+
     # -- retrieval ----------------------------------------------------------
     async def search(self, request: SearchRequest) -> SearchResponse: ...
 
@@ -583,6 +595,200 @@ def build_router() -> APIRouter:
                 limit=limit,
                 mode=mode,
             )
+        )
+
+    return router
+
+
+# ---------------------------------------------------------------------------
+# Desktop surface (docs/desktop.md §2).
+#
+# The Tauri desktop UI (WS7) consumes a small, unprefixed REST surface with
+# slightly different shapes than the typed ``/v1`` API. Rather than fork the
+# engine, we mount a second, thin router backed by the SAME ``TerraService``
+# facade and adapt shapes here. Both surfaces run the same engine; ``/v1`` is
+# for the SDK/server, this is what the desktop webview calls.
+# ---------------------------------------------------------------------------
+
+
+class DesktopNoteSummary(BaseModel):
+    """List item for the desktop chat note list (docs/desktop.md §2)."""
+
+    id: str
+    type: NoteType
+    title: str | None = None
+    updated: datetime
+
+
+class DesktopNote(BaseModel):
+    """Single-note payload for the desktop viewer: frontmatter + body + provenance."""
+
+    frontmatter: dict[str, Any]
+    body: str
+    provenance: Provenance
+
+
+class DesktopSearchRequest(BaseModel):
+    """Desktop search body: ``{query, filters: RetrievalFilter, k}``."""
+
+    query: str = Field(..., min_length=1)
+    filters: RetrievalFilter | None = None
+    k: int = Field(default=20, ge=1, le=100)
+
+
+class DesktopSearchResponse(BaseModel):
+    """Desktop search response: ``{results: [SearchResult]}``."""
+
+    results: list[SearchResult]
+
+
+class IngestResponse(BaseModel):
+    """Response for ``POST /ingest`` — the created note's id + provenance."""
+
+    note_id: str
+    file_path: str
+    type: NoteType
+
+
+def _to_desktop_search(req: DesktopSearchRequest) -> SearchRequest:
+    """Adapt the desktop search body onto the canonical :class:`SearchRequest`."""
+
+    f = req.filters or RetrievalFilter()
+    return SearchRequest(
+        query=req.query,
+        case_id=f.case,
+        project_id=f.project,
+        chat_id=f.chat,
+        tags=list(f.tags),
+        note_types=list(f.note_types),
+        created_after=f.created_after,
+        created_before=f.created_before,
+        limit=req.k,
+        mode="hybrid",
+    )
+
+
+def build_desktop_router() -> APIRouter:
+    """Construct the unprefixed desktop UI router (docs/desktop.md §2)."""
+
+    router = APIRouter()
+
+    # -- cases / projects / chats (names == ids on disk) --------------------
+    @router.get("/cases", response_model=list[Case], tags=["desktop"])
+    async def d_list_cases(service: ServiceDep) -> list[Case]:
+        return await service.list_cases()
+
+    @router.post(
+        "/cases",
+        response_model=Case,
+        status_code=status.HTTP_201_CREATED,
+        tags=["desktop"],
+    )
+    async def d_create_case(payload: CaseCreate, service: ServiceDep) -> Case:
+        return await service.create_case(payload)
+
+    @router.get(
+        "/cases/{case}/projects", response_model=list[Project], tags=["desktop"]
+    )
+    async def d_list_projects(case: str, service: ServiceDep) -> list[Project]:
+        return await service.list_projects(case)
+
+    @router.post(
+        "/cases/{case}/projects",
+        response_model=Project,
+        status_code=status.HTTP_201_CREATED,
+        tags=["desktop"],
+    )
+    async def d_create_project(
+        case: str, payload: ProjectCreate, service: ServiceDep
+    ) -> Project:
+        return await service.create_project(case, payload)
+
+    @router.get(
+        "/cases/{case}/projects/{project}/chats",
+        response_model=list[Chat],
+        tags=["desktop"],
+    )
+    async def d_list_chats(
+        case: str, project: str, service: ServiceDep
+    ) -> list[Chat]:
+        return await service.list_chats(case, project)
+
+    @router.post(
+        "/cases/{case}/projects/{project}/chats",
+        response_model=Chat,
+        status_code=status.HTTP_201_CREATED,
+        tags=["desktop"],
+    )
+    async def d_create_chat(
+        case: str, project: str, payload: ChatCreate, service: ServiceDep
+    ) -> Chat:
+        return await service.create_chat(case, project, payload)
+
+    # -- notes --------------------------------------------------------------
+    @router.get(
+        "/cases/{case}/projects/{project}/chats/{chat}/notes",
+        response_model=list[DesktopNoteSummary],
+        tags=["desktop"],
+    )
+    async def d_list_notes(
+        case: str, project: str, chat: str, service: ServiceDep
+    ) -> list[DesktopNoteSummary]:
+        views = await service.list_notes(case, project, chat)
+        return [
+            DesktopNoteSummary(
+                id=v.note.id,
+                type=v.note.type,
+                title=v.note.title,
+                updated=v.note.updated,
+            )
+            for v in views
+        ]
+
+    @router.get("/notes/{note_id}", response_model=DesktopNote, tags=["desktop"])
+    async def d_get_note(note_id: str, service: ServiceDep) -> DesktopNote:
+        v = await service.get_note(note_id)
+        return DesktopNote(
+            frontmatter=v.note.frontmatter(),
+            body=v.note.body,
+            provenance=v.provenance,
+        )
+
+    # -- search -------------------------------------------------------------
+    @router.post("/search", response_model=DesktopSearchResponse, tags=["desktop"])
+    async def d_search(
+        payload: DesktopSearchRequest, service: ServiceDep
+    ) -> DesktopSearchResponse:
+        response = await service.search(_to_desktop_search(payload))
+        return DesktopSearchResponse(results=response.results)
+
+    # -- ingest (multipart) -------------------------------------------------
+    @router.post(
+        "/ingest",
+        response_model=IngestResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["desktop"],
+    )
+    async def d_ingest(
+        service: ServiceDep,
+        file: Annotated[UploadFile, File(description="The document/image to ingest.")],
+        case: Annotated[str, Form()],
+        project: Annotated[str, Form()],
+        chat: Annotated[str, Form()],
+    ) -> IngestResponse:
+        data = await file.read()
+        view = await service.ingest(
+            case,
+            project,
+            chat,
+            filename=file.filename or "upload.bin",
+            content_type=file.content_type,
+            data=data,
+        )
+        return IngestResponse(
+            note_id=view.note.id,
+            file_path=view.provenance.file_path,
+            type=view.note.type,
         )
 
     return router

@@ -12,6 +12,7 @@ production wiring (``terra.api.app.build_default_service``) must satisfy.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from datetime import UTC, datetime, timedelta
 
@@ -44,6 +45,8 @@ from terra.core.models import (
     Provenance,
     RetrievalChannel,
     SearchResult,
+    SourceKind,
+    SourceRef,
 )
 
 # ---------------------------------------------------------------------------
@@ -270,6 +273,37 @@ class InMemoryTerraService:
             for note, loc in self.notes.values()
             if note_id in note.links
         ]
+
+    # -- ingestion ----------------------------------------------------------
+    async def ingest(
+        self,
+        case_id: str,
+        project_id: str,
+        chat_id: str,
+        *,
+        filename: str,
+        content_type: str | None,
+        data: bytes,
+    ) -> NoteView:
+        await self.get_chat(case_id, project_id, chat_id)
+        digest = f"sha256:{hashlib.sha256(data).hexdigest()}"
+        asset_path = f"cases/{case_id}/projects/{project_id}/chats/{chat_id}/assets/{filename}"
+        # A document note: extracted text + a SourceRef pinning the preserved binary.
+        note = Note.create(
+            body=f"# {filename}\n\nExtracted text from {filename} ({len(data)} bytes).",
+            type=NoteType.document,
+            title=filename,
+            source_refs=[
+                SourceRef(path=asset_path, kind=SourceKind.file, content_hash=digest)
+            ],
+            now=self._clock.now(),
+        )
+        location = NoteLocation(
+            case=case_id, project=project_id, chat=chat_id, note_id=note.id
+        )
+        self.notes[note.id] = (note, location)
+        self.write_path_calls.append(note.id)
+        return self._view(note, location)
 
     # -- retrieval (simple lexical stand-in for the WS3 hybrid pipeline) -----
     async def search(self, request: SearchRequest) -> SearchResponse:
@@ -613,7 +647,7 @@ def test_sdk_partial_update_only_sends_set_fields(sdk: TerraClient) -> None:
     updated = sdk.update_note(view.note.id, title="new title")
     assert updated.note.title == "new title"
     assert updated.note.tags == ["keep"]  # untouched because not sent
-    assert updated.note.body == "v1"
+    assert updated.note.body.strip() == "v1"  # core normalizes a trailing newline
 
 
 def test_sdk_note_type_enum_round_trips(sdk: TerraClient) -> None:
@@ -689,3 +723,133 @@ def test_tool_spec_shapes() -> None:
     openai_tools = TerraMemoryAdapter.as_openai_tools()
     assert all(t["type"] == "function" for t in openai_tools)
     assert all("parameters" in t["function"] for t in openai_tools)
+
+
+# ---------------------------------------------------------------------------
+# Desktop surface (docs/desktop.md §2): unprefixed routes + shapes.
+# ---------------------------------------------------------------------------
+
+
+def _desktop_chat(client: TestClient) -> tuple[str, str, str]:
+    case = client.post("/cases", json={"name": "C"}).json()
+    project = client.post(f"/cases/{case['id']}/projects", json={"name": "P"}).json()
+    chat = client.post(
+        f"/cases/{case['id']}/projects/{project['id']}/chats", json={"name": "Ch"}
+    ).json()
+    return case["id"], project["id"], chat["id"]
+
+
+def test_desktop_health_shape(client: TestClient) -> None:
+    body = client.get("/health").json()
+    assert body["status"] == "ok"
+    assert "version" in body
+    assert set(body) == {"status", "version"}  # exactly the documented shape
+
+
+def test_desktop_cases_projects_chats(client: TestClient) -> None:
+    case = client.post("/cases", json={"name": "Matter"})
+    assert case.status_code == 201
+    assert case.json()["name"] == "Matter"
+    cid = case.json()["id"]
+    assert client.get("/cases").json()[0]["name"] == "Matter"
+
+    proj = client.post(f"/cases/{cid}/projects", json={"name": "Disco"})
+    pid = proj.json()["id"]
+    assert client.get(f"/cases/{cid}/projects").json()[0]["name"] == "Disco"
+
+    chat = client.post(f"/cases/{cid}/projects/{pid}/chats", json={"name": "Prep"})
+    assert chat.json()["name"] == "Prep"
+    assert client.get(f"/cases/{cid}/projects/{pid}/chats").json()[0]["name"] == "Prep"
+
+
+def test_desktop_note_summary_and_detail_shapes(client: TestClient) -> None:
+    cid, pid, chid = _desktop_chat(client)
+    # Write via the /v1 surface, read via the desktop surface (same engine).
+    written = client.post(
+        f"/v1/cases/{cid}/projects/{pid}/chats/{chid}/notes",
+        json={"body": "# H\nhello", "title": "T"},
+    ).json()
+    note_id = written["note"]["id"]
+
+    summaries = client.get(f"/cases/{cid}/projects/{pid}/chats/{chid}/notes").json()
+    assert set(summaries[0]) == {"id", "type", "title", "updated"}
+
+    detail = client.get(f"/notes/{note_id}").json()
+    assert set(detail) == {"frontmatter", "body", "provenance"}
+    assert detail["body"].strip() == "# H\nhello"  # core normalizes a trailing newline
+    assert detail["frontmatter"]["id"] == note_id
+    assert detail["provenance"]["file_path"].endswith(f"{note_id}.md")
+
+
+def test_desktop_search_filters_and_k(client: TestClient) -> None:
+    cid, pid, chid = _desktop_chat(client)
+    base = f"/v1/cases/{cid}/projects/{pid}/chats/{chid}/notes"
+    client.post(base, json={"body": "the deposition transcript mentions alpha"})
+
+    resp = client.post(
+        "/search",
+        json={"query": "alpha deposition", "filters": {"case": cid}, "k": 5},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert set(body) == {"results"}
+    assert body["results"]
+    assert set(body["results"][0]) >= {
+        "note_id",
+        "score",
+        "snippet",
+        "provenance",
+        "matched_channels",
+    }
+
+
+def test_desktop_ingest_multipart(
+    client: TestClient, service: InMemoryTerraService
+) -> None:
+    cid, pid, chid = _desktop_chat(client)
+    resp = client.post(
+        "/ingest",
+        files={"file": ("contract.pdf", b"%PDF-1.7 fake bytes", "application/pdf")},
+        data={"case": cid, "project": pid, "chat": chid},
+    )
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["note_id"] in service.notes
+    assert body["type"] == "document"
+    # The note preserves a SourceRef to the original binary under assets/.
+    note, _loc = service.notes[body["note_id"]]
+    assert note.source_refs[0].path.endswith("assets/contract.pdf")
+    assert note.source_refs[0].content_hash.startswith("sha256:")
+
+
+# ---------------------------------------------------------------------------
+# CORS + per-launch bearer token (desktop hardening).
+# ---------------------------------------------------------------------------
+
+
+def test_cors_allows_tauri_origin(client: TestClient) -> None:
+    resp = client.get("/health", headers={"Origin": "tauri://localhost"})
+    assert resp.headers.get("access-control-allow-origin") == "tauri://localhost"
+
+
+def test_bearer_token_enforced_when_configured(
+    service: InMemoryTerraService,
+) -> None:
+    app = create_app(service, auth_token="s3cret")
+    client = TestClient(app)
+
+    # /health is exempt so the splash can poll readiness.
+    assert client.get("/health").status_code == 200
+
+    # Engine routes require the token.
+    assert client.get("/cases").status_code == 401
+    assert client.get("/v1/cases").status_code == 401
+    assert client.get("/cases", headers={"Authorization": "Bearer wrong"}).status_code == 401
+
+    ok = client.get("/cases", headers={"Authorization": "Bearer s3cret"})
+    assert ok.status_code == 200
+
+
+def test_no_token_means_open(client: TestClient) -> None:
+    # Default (no token configured) leaves the loopback engine open (single-user v0).
+    assert client.get("/cases").status_code == 200

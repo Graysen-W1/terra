@@ -280,18 +280,61 @@ def terra_recall(query: str) -> str:
 
 ---
 
-## 6. Dependencies
+## 6. Desktop surface & deployment
 
-The SDK (`terra.api.sdk`) imports **httpx** at runtime, so `httpx` must be a core
-runtime dependency of the `terra` package (it ships with the SDK, not just the
-tests). FastAPI/uvicorn/pydantic are already declared in `pyproject.toml`.
+The same engine serves a second, **unprefixed** REST surface that the Tauri
+desktop UI (WS7) consumes (full contract: `docs/desktop.md §2`). It is backed by
+the **same `TerraService` facade** — `/v1` is for the SDK/server; this is for the
+webview.
+
+| Method & path | Notes |
+|---|---|
+| `GET /health` | `{status, version}` — readiness; **auth-exempt** for the splash poll |
+| `GET/POST /cases`, `/cases/{c}/projects`, `/cases/{c}/projects/{p}/chats` | names == on-disk slugs |
+| `GET /…/chats/{ch}/notes` | `[{id, type, title, updated}]` |
+| `GET /notes/{id}` | `{frontmatter, body, provenance}` |
+| `POST /search` | body `{query, filters: RetrievalFilter, k}` → `{results: [SearchResult]}` |
+| `POST /ingest` | `multipart/form-data`: `file` + `case`/`project`/`chat` → `{note_id, file_path, type}` |
+
+### Running the sidecar
+
+The Tauri shell spawns the engine as documented in `docs/desktop.md §2`:
+
+```bash
+python -m terra.api --host 127.0.0.1 --port <port> --data-dir <app-data-dir> [--token <tok>]
+```
+
+`terra.api.app.main()` parses `--host/--port/--data-dir/--distribution/--token`
+(token also via `$TERRA_AUTH_TOKEN`), builds the engine service for the chosen
+data dir, and runs uvicorn. If the engine service is not wired yet it starts in
+**degraded** mode (healthy `/health`, `503` on engine routes) rather than
+crashing.
+
+### CORS & the per-launch bearer token
+
+- **CORS** is enabled for `tauri://localhost` (+ loopback) so the webview can
+  call the engine. The engine binds loopback only.
+- **Bearer token (opt-in):** pass `--token`/`$TERRA_AUTH_TOKEN` and every route
+  except `/health`, `/healthz`, `/v1/info`, and the docs requires
+  `Authorization: Bearer <token>` (constant-time compared; `401 unauthorized`
+  otherwise). On multi-user macOS this stops another local user from reaching
+  `127.0.0.1:<port>` and reading/writing memory. With no token configured the
+  loopback engine is open — acceptable for single-user v0; the Tauri shell
+  should generate a token and pass it via `--token`.
+
+## 7. Dependencies
+
+The shipped SDK (`terra.api.sdk`) imports **httpx** at runtime and the `/ingest`
+multipart route needs **python-multipart**, so both must be core runtime
+dependencies of the `terra` package (not just dev). FastAPI/uvicorn/pydantic are
+already declared in `pyproject.toml`.
 
 ---
 
-## 7. Testing
+## 8. Testing
 
 ```bash
-pytest tests/test_api.py        # 24 tests: routes, SDK, adapter
+pytest tests/test_api.py        # routes, SDK, adapter, desktop surface, CORS, token
 ruff check terra/api tests/test_api.py
 mypy terra/api                  # strict
 ```
