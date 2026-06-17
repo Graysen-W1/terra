@@ -478,6 +478,58 @@ async def test_store_initialize_idempotent(tmp_path: Path) -> None:
     await s.close()
 
 
+async def test_is_memory_round_trips(store: SqliteStore) -> None:
+    # A memory-subfolder note must persist is_memory=True through the ledger, or
+    # it reloads as is_memory=False, resolves to the chat root instead of memory/,
+    # and reconciliation false-tombstones it (silent data loss).
+    mem_loc = NoteLocation(case="c1", project="p1", chat="ch1", note_id="m1",
+                           filename="m1.md", is_memory=True)
+    entry = LedgerEntry(note_id="m1", location=mem_loc,
+                        content_hash=compute_content_hash("memory body"))
+    async with store.transaction() as tx:
+        await tx.upsert_ledger_entry(entry)
+        await tx.record_location(mem_loc)
+    # A regular chat-root note alongside it (is_memory defaults False).
+    await _write(store, _ledger("n1"))
+
+    got_mem = await store.get_ledger_entry("m1")
+    assert got_mem is not None
+    assert got_mem.location.is_memory is True
+    assert got_mem.location.relpath.endswith("/memory/m1.md")
+
+    got_reg = await store.get_ledger_entry("n1")
+    assert got_reg is not None and got_reg.location.is_memory is False
+
+    # list_ledger_entries (the reconciliation/allowlist read path) preserves it too.
+    by_id = {e.note_id: e.location.is_memory for e in await store.list_ledger_entries()}
+    assert by_id == {"m1": True, "n1": False}
+
+
+async def test_is_memory_default_false_on_existing_schema(tmp_path: Path) -> None:
+    # The additive migration: a ledger created WITHOUT the column must gain it
+    # (default 0) on initialize() rather than erroring.
+    import apsw  # noqa: PLC0415
+
+    db = tmp_path / "old.sqlite"
+    conn = apsw.Connection(str(db))
+    conn.execute(
+        "CREATE TABLE ledger (note_id TEXT PRIMARY KEY, case_name TEXT NOT NULL, "
+        "project TEXT NOT NULL, chat TEXT NOT NULL, filename TEXT, "
+        "content_hash TEXT NOT NULL, index_status TEXT NOT NULL, indexed_hash TEXT, "
+        "version INTEGER NOT NULL DEFAULT 1, embedder_model TEXT, embedder_dim INTEGER, "
+        "git_rev TEXT, lock_owner TEXT, lock_token TEXT, lock_acquired_at TEXT, "
+        "lock_expires_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, "
+        "indexed_at TEXT, deleted_at TEXT, error TEXT)"
+    )
+    conn.close()
+    s = SqliteStore(db, data_root=tmp_path / "data")
+    await s.initialize()  # must run the ADD COLUMN migration, not raise
+    await _write(s, _ledger("n1"))
+    got = await s.get_ledger_entry("n1")
+    assert got is not None and got.location.is_memory is False
+    await s.close()
+
+
 async def test_write_path_persists_ledger_and_queue(store: SqliteStore) -> None:
     entry = _ledger("n1")
     await _write(store, entry)

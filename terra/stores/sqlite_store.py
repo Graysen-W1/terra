@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS ledger (
     project          TEXT NOT NULL,
     chat             TEXT NOT NULL,
     filename         TEXT,
+    is_memory        INTEGER NOT NULL DEFAULT 0,
     content_hash     TEXT NOT NULL,
     index_status     TEXT NOT NULL,
     indexed_hash     TEXT,
@@ -180,13 +181,14 @@ class _SqliteTransaction(MetadataTransaction):
         # Scope lives denormalized on the ledger row; ensure it agrees. (A dedicated
         # scope table is unnecessary for the embedded single-tenant form.)
         await self._run(
-            "UPDATE ledger SET case_name = ?, project = ?, chat = ?, filename = ? "
-            "WHERE note_id = ?",
+            "UPDATE ledger SET case_name = ?, project = ?, chat = ?, filename = ?, "
+            "is_memory = ? WHERE note_id = ?",
             (
                 location.case,
                 location.project,
                 location.chat,
                 location.filename,
+                1 if location.is_memory else 0,
                 location.note_id,
             ),
         )
@@ -210,6 +212,7 @@ _LEDGER_COLUMNS = (
     "project",
     "chat",
     "filename",
+    "is_memory",
     "content_hash",
     "index_status",
     "indexed_hash",
@@ -244,6 +247,7 @@ def _ledger_params(entry: LedgerEntry) -> tuple[Any, ...]:
         loc.project,
         loc.chat,
         loc.filename,
+        1 if loc.is_memory else 0,
         entry.content_hash,
         entry.index_status.value,
         entry.indexed_hash,
@@ -270,6 +274,7 @@ def _row_to_entry(row: Sequence[Any]) -> LedgerEntry:
         project,
         chat,
         filename,
+        is_memory,
         content_hash,
         index_status,
         indexed_hash,
@@ -295,6 +300,7 @@ def _row_to_entry(row: Sequence[Any]) -> LedgerEntry:
             chat=chat,
             note_id=note_id,
             filename=filename,
+            is_memory=bool(is_memory),
         ),
         content_hash=content_hash,
         index_status=IndexStatus(index_status),
@@ -354,6 +360,24 @@ class SqliteStore(MetadataStore):
         await self._db.open()
         # executescript-equivalent: apsw runs multiple statements via execute.
         await self._db.execute(_SCHEMA)
+        await self._migrate()
+
+    async def _migrate(self) -> None:
+        """Additive migrations for ledgers created before a column existed.
+
+        CREATE TABLE IF NOT EXISTS does not add columns to a pre-existing table,
+        so an older desktop DB needs an explicit ADD COLUMN. ``is_memory`` (default
+        0) must persist or a memory note round-trips as is_memory=False, resolves
+        to the chat root instead of memory/, and reconciliation false-tombstones it.
+        """
+        cols = {
+            row[1]
+            for row in await self._db.execute("PRAGMA table_info(ledger)")
+        }
+        if "is_memory" not in cols:
+            await self._db.execute(
+                "ALTER TABLE ledger ADD COLUMN is_memory INTEGER NOT NULL DEFAULT 0"
+            )
 
     async def close(self) -> None:
         await self._db.close()

@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS ledger (
     project          TEXT NOT NULL,
     chat             TEXT NOT NULL,
     filename         TEXT,
+    is_memory        BOOLEAN NOT NULL DEFAULT FALSE,
     content_hash     TEXT NOT NULL,
     index_status     TEXT NOT NULL,
     indexed_hash     TEXT,
@@ -110,10 +111,11 @@ CREATE INDEX IF NOT EXISTS note_meta_tsv_idx ON note_meta USING GIN(body_tsv);
 
 # Ledger columns shared by INSERT and row-mapping (DRY).
 _LEDGER_COLUMNS = (
-    "note_id", "case_name", "project", "chat", "filename", "content_hash",
-    "index_status", "indexed_hash", "version", "embedder_model", "embedder_dim",
-    "git_rev", "lock_owner", "lock_token", "lock_acquired_at", "lock_expires_at",
-    "created_at", "updated_at", "indexed_at", "deleted_at", "error",
+    "note_id", "case_name", "project", "chat", "filename", "is_memory",
+    "content_hash", "index_status", "indexed_hash", "version", "embedder_model",
+    "embedder_dim", "git_rev", "lock_owner", "lock_token", "lock_acquired_at",
+    "lock_expires_at", "created_at", "updated_at", "indexed_at", "deleted_at",
+    "error",
 )
 _LEDGER_SELECT = f"SELECT {', '.join(_LEDGER_COLUMNS)} FROM ledger"
 _LEDGER_UPSERT = (
@@ -127,7 +129,7 @@ _LEDGER_UPSERT = (
 def _ledger_params(entry: LedgerEntry) -> tuple[Any, ...]:
     loc = entry.location
     return (
-        entry.note_id, loc.case, loc.project, loc.chat, loc.filename,
+        entry.note_id, loc.case, loc.project, loc.chat, loc.filename, loc.is_memory,
         entry.content_hash, entry.index_status.value, entry.indexed_hash,
         entry.version, entry.embedder_model, entry.embedder_dim, entry.git_rev,
         entry.lock_owner, None,  # lock_token managed by lock methods
@@ -142,6 +144,7 @@ def _row_to_entry(row: Any) -> LedgerEntry:
         location=NoteLocation(
             case=row["case_name"], project=row["project"], chat=row["chat"],
             note_id=row["note_id"], filename=row["filename"],
+            is_memory=row["is_memory"],
         ),
         content_hash=row["content_hash"],
         index_status=IndexStatus(row["index_status"]),
@@ -193,9 +196,9 @@ class _PostgresTransaction(MetadataTransaction):
     async def record_location(self, location: NoteLocation) -> None:
         await self._conn.execute(
             "UPDATE ledger SET case_name = $1, project = $2, chat = $3, "
-            "filename = $4 WHERE note_id = $5",
+            "filename = $4, is_memory = $5 WHERE note_id = $6",
             location.case, location.project, location.chat, location.filename,
-            location.note_id,
+            location.is_memory, location.note_id,
         )
 
     async def enqueue_reindex(self, note_id: str, content_hash: str) -> None:
@@ -265,6 +268,13 @@ class PostgresStore(MetadataStore):
                 self._dsn, min_size=self._min_size, max_size=self._max_size
             )
         await self._pool.execute(_SCHEMA)
+        # Additive migration for ledgers created before is_memory existed: a memory
+        # note must persist is_memory or it round-trips to the chat root and
+        # reconciliation false-tombstones it. IF NOT EXISTS makes this idempotent.
+        await self._pool.execute(
+            "ALTER TABLE ledger ADD COLUMN IF NOT EXISTS is_memory BOOLEAN "
+            "NOT NULL DEFAULT FALSE"
+        )
 
     async def close(self) -> None:
         if self._pool is not None and self._owns_pool:

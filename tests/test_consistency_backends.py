@@ -35,7 +35,6 @@ import pytest
 
 from terra.core import ledger
 from terra.core.interfaces import ConcurrencyError, LockHeldError
-from terra.core.layout import path_for_note_location
 from terra.core.models import (
     IndexStatus,
     Note,
@@ -45,7 +44,7 @@ from terra.core.models import (
 )
 from terra.core.notes import parse_note
 from terra.core.reconcile import Reconciler
-from terra.core.write_path import ReindexWorker, WritePath
+from terra.core.write_path import ReindexWorker, WritePath, resolve_note_path
 from tests.harness import DeterministicIndexer
 
 pytest.importorskip("apsw")
@@ -121,8 +120,15 @@ def _worker(
                 f"Written by {owner} iteration {i} nonce {rng.random()}.\n\n"
                 f"Second paragraph for chunking, {owner}/{i}."
             )
+            # Ids prefixed "mem-" are written as memory-subfolder notes
+            # (is_memory=True -> .../chats/<chat>/memory/<id>.md). This is the
+            # scenario that false-tombstones if the ledger drops is_memory.
+            is_mem = note_id.startswith("mem-")
             note = Note.create(id=note_id, body=body, type=NoteType.memory, tags=["x"])
-            loc = NoteLocation(case=CASE, project=PROJECT, chat=CHAT, note_id=note_id)
+            loc = NoteLocation(
+                case=CASE, project=PROJECT, chat=CHAT, note_id=note_id,
+                is_memory=is_mem,
+            )
             try:
                 await writer.write_note(note, loc, owner=owner)
             except (LockHeldError, ConcurrencyError):
@@ -173,13 +179,15 @@ async def _reconcile_and_prove(
     await worker.drain()
 
     # (3) bounded drift: after reconcile + drain, NO live note is left un-indexed,
-    #     and every live entry agrees with the markdown truth on disk.
+    #     and every live entry agrees with the markdown truth on disk. Path
+    #     resolution goes through resolve_note_path so memory notes (is_memory=True)
+    #     resolve to .../memory/<id>.md, not the chat root.
     entries = await store.list_ledger_entries()
     live = [e for e in entries if e.index_status is not IndexStatus.tombstone]
     unindexed = sum(1 for e in live if not ledger.is_index_current(e))
     hash_ok = True
     for e in live:
-        path = path_for_note_location(data_root, e.location)
+        path = resolve_note_path(data_root, e.location)
         if path.exists():
             disk_hash = compute_content_hash(
                 parse_note(path.read_text(encoding="utf-8")).body
@@ -188,6 +196,13 @@ async def _reconcile_and_prove(
                 ledger.is_index_current(e) and e.indexed_hash != disk_hash
             ):
                 hash_ok = False
+
+    # (3b) memory-note false-tombstone guard: every memory note ON DISK must be a
+    #      LIVE ledger entry (is_memory preserved -> reconcile resolved its path and
+    #      did NOT tombstone it). A dropped is_memory would tombstone these silently.
+    memory_files = {p.stem for p in files if p.parent.name == "memory"}
+    live_memory = {e.location.note_id for e in live if e.location.is_memory}
+    memory_consistent = memory_files == live_memory
 
     # (4) the index is 100% rebuildable from markdown: rebuild and compare.
     before = await vector.snapshot()
@@ -203,6 +218,8 @@ async def _reconcile_and_prove(
         "hash_ok": hash_ok,
         "rebuilt_matches": before == after,
         "live": len(live),
+        "memory_on_disk": len(memory_files),
+        "memory_consistent": memory_consistent,
     }
 
 
@@ -232,7 +249,11 @@ def _run_crash_proof(
 
     anyio.run(_init)
 
-    note_ids = [f"note-{i:04d}" for i in range(note_pool)]
+    # Half chat-root notes, half memory-subfolder notes (is_memory=True), so the
+    # crash proof exercises the memory-note path the ledger must persist.
+    note_ids = [f"note-{i:04d}" for i in range(note_pool)] + [
+        f"mem-{i:04d}" for i in range(note_pool)
+    ]
     ctx = mp.get_context("spawn")
     procs = [
         ctx.Process(
@@ -270,6 +291,10 @@ def _assert_proof(report: dict[str, Any]) -> None:
     )
     assert report["hash_ok"], "a ledger entry disagrees with the markdown on disk"
     assert report["rebuilt_matches"], "index rebuilt from markdown != pre-crash index"
+    assert report["memory_on_disk"] > 0, "no memory-subfolder notes were written"
+    assert report["memory_consistent"], (
+        "a memory note on disk was false-tombstoned (is_memory not persisted/resolved)"
+    )
 
 
 def test_sqlite_full_stack_crash_proof(tmp_path: pathlib.Path) -> None:
