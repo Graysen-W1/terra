@@ -31,8 +31,9 @@ htmlcov/
 .terra/
 terra-data/
 
-# Downloaded / bundled embedder model weights (ONNX). Large, rebuildable.
-models/*.onnx
+# Downloaded embedder weights — large & rebuildable. Fetch with
+# scripts/fetch_model.sh after cloning (never committed).
+/models/
 *.onnx
 
 # ---- Desktop (Tauri) ----
